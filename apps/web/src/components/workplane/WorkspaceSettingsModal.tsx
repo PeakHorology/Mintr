@@ -36,7 +36,8 @@ import { hasDesktopProjectFiles, transitionDesktopPeakcadFiles, type ProjectFile
 import { SlicerSettingsFields } from "@/components/workplane/SlicerSettingsFields";
 import { loadUiTheme, setUiTheme, type UiTheme } from "@/lib/uiTheme";
 import { completedTutorialIds, isShippedTutorialId, isTutorialCompleted, setTutorialsHidden, TUTORIALS, tutorialsAreHidden } from "@/lib/introProject";
-import { readGuideCatalog, type GuideCatalogEntry } from "@/lib/mintrGuide";
+import { GuideKindTag } from "@/components/GuideKindTag";
+import { guideCardKinds, readGuideCatalog, type GuideCatalogEntry } from "@/lib/mintrGuide";
 import { DEFAULT_WORKPLANE_WORKSPACE, savePeakcadPro } from "@/lib/workplaneSettings";
 import { brandForPreset, brandsForKind, defaultPrinterForKind, kindForPreset, printersForBrand, type PrinterKind } from "@/lib/printerBed";
 import { MAX_NOZZLE_MM, MIN_NOZZLE_MM, normalizeNozzleMm } from "@/lib/thinWalls";
@@ -657,7 +658,7 @@ export function WorkspaceSettingsModal({
                           <span className="settings-tutorial-copy">
                             <strong>{tutorial.title}</strong>
                             <small>{done ? "Completed" : tutorial.length}</small>
-                            <p><GuideAuthorBadge author="Mintr" official size="sm" /></p>
+                            <p className="tutorial-card-meta"><GuideAuthorBadge author="Mintr" official size="sm" /><GuideKindTag kinds={tutorial.kinds} /></p>
                             <p>{tutorial.summary}</p>
                           </span>
                         </>
@@ -684,7 +685,7 @@ export function WorkspaceSettingsModal({
                           <span className="settings-tutorial-copy">
                             <strong>{guide.title}</strong>
                             <small>{done ? "Completed" : `${guide.steps} ${guide.steps === 1 ? "step" : "steps"}`}</small>
-                            <p><GuideAuthorBadge author={guide.author} color={guide.color} avatar={guide.avatar} official={guide.official} size="sm" /></p>
+                            <p className="tutorial-card-meta"><GuideAuthorBadge author={guide.author} color={guide.color} avatar={guide.avatar} official={guide.official} size="sm" /><GuideKindTag kinds={guideCardKinds(guide)} /></p>
                           </span>
                         </>
                       );

@@ -1,7 +1,7 @@
 import { faceBlindCutDepthMm, faceHoleCutDepthMm, faceHoleOvershootMm } from "@/lib/csgTree";
 import { mirrorSideAxis, mirrorSideFromLabel } from "@/lib/mirrorCopy";
 import { alignCoordinate, alignmentBounds, alignmentLabel } from "@/lib/editorBoolean";
-import type { EditorHistoryEntry } from "@/lib/editorHistory";
+import type { EditorHistoryEntry, HistoryDesignKind } from "@/lib/editorHistory";
 import { sameEdgeFingerprints, type EdgeTreatmentFingerprint } from "@/lib/edgeTreatmentRematch";
 import { isDefaultSketchPlane } from "@/lib/sketchPlane";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
@@ -75,7 +75,88 @@ export type GuidePrompt = {
   tip?: string;
   /** Every step's name, in order, for the checklist. */
   checklist?: string[];
+  /** This step switches the design to this kind; the tutorial card shows a button for it. */
+  switchTo?: HistoryDesignKind;
 };
+
+/** The cue of the step where the design is switched between 3D print and Laser cut. */
+export const DESIGN_KIND_CUE = "designKind";
+
+const KIND_NAME: Record<HistoryDesignKind, string> = { print: "3D print", laser: "Laser cut" };
+
+/** The kind a step switches the design to, or null for any other step. */
+export function guideStepKind(step: Pick<GuideStep, "cue" | "historyIndex">, history: readonly EditorHistoryEntry[]): HistoryDesignKind | null {
+  return step.cue === DESIGN_KIND_CUE ? history[step.historyIndex]?.designKind ?? null : null;
+}
+
+/**
+ * The kind a guide starts as: the opposite of its first kept switch. Null for a guide with no
+ * switch in it, which opens as the kind it was saved as, the way guides always have.
+ */
+export function guideStartKind(history: readonly EditorHistoryEntry[], steps: readonly GuideStep[]): HistoryDesignKind | null {
+  for (const step of steps) {
+    if (!step.included) continue;
+    const kind = guideStepKind(step, history);
+    if (kind) return kind === "laser" ? "print" : "laser";
+  }
+  return null;
+}
+
+/**
+ * A switch is done when the design is that kind. In a guide that switches again later, it is
+ * also done once the learner has built everything up to the next switch and made that one.
+ */
+function kindStepSatisfied(
+  step: GuideStep,
+  history: readonly EditorHistoryEntry[],
+  shapes: readonly WorkplaneShape[],
+  steps: readonly GuideStep[],
+  designKind: HistoryDesignKind | null | undefined,
+): boolean {
+  const target = guideStepKind(step, history);
+  // A guide followed where the kind is not known, or a switch a file lost: nothing to ask for.
+  if (!target || !designKind || designKind === target) return true;
+  const later = steps.filter((entry) => entry.included && entry.historyIndex > step.historyIndex);
+  const nextSwitch = later.find((entry) => guideStepKind(entry, history));
+  if (!nextSwitch) return false;
+  const between = later.filter((entry) => entry.historyIndex < nextSwitch.historyIndex);
+  return between.every((entry) => guideStepSatisfied(entry, history, shapes, steps, designKind))
+    && kindStepSatisfied(nextSwitch, history, shapes, steps, designKind);
+}
+
+/** What a guide is for: 3D printing, laser cutting, or both when it switches between them. */
+export type GuideKinds = "print" | "laser" | "both";
+
+export const GUIDE_KINDS_LABEL: Record<GuideKinds, string> = {
+  print: "3D model",
+  laser: "Laser cut",
+  both: "3D model + Laser",
+};
+
+function guideKindsValue(value: unknown): GuideKinds | undefined {
+  return value === "print" || value === "laser" || value === "both" ? value : undefined;
+}
+
+/**
+ * Worked out from the guide itself: a kept switch step makes it both; otherwise it is the kind
+ * the design was saved as. A guide from before lasers, with no kind saved, is a 3D print guide.
+ */
+export function guideKinds(
+  guide: Pick<MintrGuide, "steps">,
+  history: readonly EditorHistoryEntry[],
+  savedKind?: HistoryDesignKind | null,
+): GuideKinds {
+  if (guideStartKind(history, guide.steps)) return "both";
+  return savedKind === "laser" ? "laser" : "print";
+}
+
+/**
+ * The tag on a home page card. A card remembered before tags existed has none stored, so it
+ * takes the kind of the tutorial's own design when there is one.
+ */
+export function guideCardKinds(entry: Pick<GuideCatalogEntry, "kinds">, designKind?: HistoryDesignKind | null): GuideKinds {
+  return guideKindsValue(entry.kinds) ?? (designKind === "laser" ? "laser" : "print");
+}
 
 export type GuideCatalogEntry = {
   id: string;
@@ -89,6 +170,8 @@ export type GuideCatalogEntry = {
   cover?: string;
   minutes?: number;
   official?: boolean;
+  /** 3D print, laser cut or both, for the tag on the card. */
+  kinds?: GuideKinds;
 };
 
 export type GuideSession = {
@@ -896,7 +979,9 @@ function guideStepSatisfied(
   history: readonly EditorHistoryEntry[],
   shapes: readonly WorkplaneShape[],
   steps: readonly GuideStep[],
-) {
+  designKind?: HistoryDesignKind | null,
+): boolean {
+  if (step.cue === DESIGN_KIND_CUE) return kindStepSatisfied(step, history, shapes, steps, designKind);
   if (step.cue === "chamfer" || step.cue === "fillet") return edgeStepSatisfied(step, history, shapes);
   if (step.cue === "pushPull") return pushPullStepSatisfied(step, history, shapes);
   // A chamfer turns a sketch or a new solid into a mesh. Align and Group still have to happen.
@@ -972,6 +1057,11 @@ export function proposeGuideSteps(history: readonly EditorHistoryEntry[], histor
   const steps: GuideStep[] = [];
   const seen = new Set<string>([sceneSignature(history[0]?.shapes ?? [])]);
   for (let index = 1; index <= end; index += 1) {
+    const switched = history[index]?.designKind;
+    if (switched) {
+      steps.push({ historyIndex: index, label: `Switch to ${KIND_NAME[switched]}`, included: true, cue: DESIGN_KIND_CUE });
+      continue;
+    }
     const prev = history[index - 1]?.shapes ?? [];
     const next = history[index]?.shapes ?? [];
     const change = classifyChange(prev, next);
@@ -1022,6 +1112,7 @@ export function guideStepDefaultReason(step: GuideStep, history: readonly Editor
       : "Folded: the learner does this and the step above as one step.";
   }
   if (step.included) return null;
+  if (step.cue === DESIGN_KIND_CUE) return "Skipped: the learner is not asked to switch.";
   if (sceneMatchesGuide(history[step.historyIndex - 1]?.shapes ?? [], history[step.historyIndex]?.shapes ?? [])) {
     return "Skipped: only the colour or name changed.";
   }
@@ -1070,6 +1161,13 @@ function measureList(shape: WorkplaneShape) {
   return `${formatMm(shapeWidth(shape)).replace(" mm", "")} × ${formatMm(shapeDepth(shape)).replace(" mm", "")} × ${formatMm(shape.height)}`;
 }
 
+function kindStepWords(kind: HistoryDesignKind) {
+  return {
+    title: `Switch this design to ${KIND_NAME[kind]}`,
+    body: `Click Switch to ${KIND_NAME[kind]} below. Your parts stay as they are, and the tools change to suit.`,
+  };
+}
+
 /**
  * What a step is, in plain words with its real numbers, and what the learner will be told.
  * The builder shows both so the author can judge every step before saving.
@@ -1081,6 +1179,8 @@ export function describeGuideStep(
 ): { title: string; body: string } {
   const prev = history[step.historyIndex - 1]?.shapes ?? [];
   const next = history[step.historyIndex]?.shapes ?? [];
+  const switched = guideStepKind(step, history);
+  if (switched) return kindStepWords(switched);
   if (sceneMatchesGuide(prev, next)) return { title: "Change the colour or name", body: "Nothing for the learner to do." };
   if (step.cue === "sketch") {
     const profile = newSketchProfile(prev, next);
@@ -1347,11 +1447,13 @@ export function guidePrompt(input: {
   edgeFingerprints?: EdgeTreatmentFingerprint[];
   alignMode?: boolean;
   mirrorMode?: boolean;
+  /** What the design is now: 3D print or Laser cut. A guide that switches checks it. */
+  designKind?: HistoryDesignKind | null;
 }): GuidePrompt | null {
   const included = input.guide.steps.filter((step) => step.included);
   const groups = guideLessonGroups(input.guide, input.history);
   if (!groups.length) return null;
-  const done = (step: GuideStep) => guideStepSatisfied(step, input.history, input.shapes, included);
+  const done = (step: GuideStep) => guideStepSatisfied(step, input.history, input.shapes, included, input.designKind);
   // A group is done when its last part is; earlier parts may no longer match once later ones change the model.
   const activeIndex = groups.findIndex((group) => !done(group[group.length - 1]));
   const total = groups.length;
@@ -1393,6 +1495,8 @@ export function guidePrompt(input: {
     tip: tips.length ? tips.join(" ") : undefined,
     checklist,
   };
+  const switchTo = guideStepKind(step, input.history);
+  if (switchTo) return { ...base, cue: DESIGN_KIND_CUE, ...kindStepWords(switchTo), switchTo };
   if (step.cue === "sketch") {
     const tool = ghost ? guideSketchTool(ghost) : "line";
     const face = profileWantsFace(profile);
@@ -1629,6 +1733,7 @@ function slimHistory(history: readonly EditorHistoryEntry[]): EditorHistoryEntry
     fingerprint: entry.fingerprint,
     estimatedBytes: entry.estimatedBytes,
     label: entry.label,
+    ...(entry.designKind ? { designKind: entry.designKind } : {}),
   }));
 }
 
@@ -1653,6 +1758,7 @@ export function readGuideCatalog(): GuideCatalogEntry[] {
         ...(typeof record.avatar === "string" && record.avatar.startsWith("data:image/") ? { avatar: record.avatar } : {}),
         ...(typeof record.cover === "string" && record.cover.startsWith("data:image/") ? { cover: record.cover } : {}),
         ...(typeof record.minutes === "number" && record.minutes > 0 ? { minutes: record.minutes } : {}),
+        ...(guideKindsValue(record.kinds) ? { kinds: guideKindsValue(record.kinds) } : {}),
       }];
     });
   } catch {
@@ -1678,13 +1784,19 @@ export function guideSessionFor(id: string): GuideSession | null {
   }
 }
 
-export function rememberGuideSession(session: GuideSession, path: string | null) {
+/** `savedKind` is the kind of the design the guide was saved from, when the caller knows it. */
+export function rememberGuideSession(session: GuideSession, path: string | null, savedKind?: HistoryDesignKind | null) {
   memorySessions.set(session.id, session);
   const store = storage();
   if (!store) return;
   // The count a learner will see, after folding, not the number of rows the author kept.
   const steps = guideStepCount(session.guide, session.history);
-  const catalog = readGuideCatalog().filter((entry) => entry.id !== session.id);
+  const before = readGuideCatalog();
+  const known = guideKindsValue(before.find((entry) => entry.id === session.id)?.kinds);
+  const worked = guideKinds(session.guide, session.history, savedKind);
+  // Remembered again without its kind (continuing a tutorial): keep the tag it had.
+  const kinds = worked === "both" || savedKind || !known || known === "both" ? worked : known;
+  const catalog = before.filter((entry) => entry.id !== session.id);
   catalog.unshift({
     id: session.id,
     title: session.guide.title,
@@ -1696,6 +1808,7 @@ export function rememberGuideSession(session: GuideSession, path: string | null)
     ...(session.guide.avatar ? { avatar: session.guide.avatar } : {}),
     ...(session.guide.cover ? { cover: session.guide.cover } : {}),
     minutes: session.guide.minutes ?? guideMinutes(session.guide, session.history),
+    kinds,
   });
   try {
     store.setItem(CATALOG_KEY, JSON.stringify(catalog));

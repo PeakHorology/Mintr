@@ -42,6 +42,7 @@ import {
   type CrystalSize,
 } from "@/lib/laser/crystal";
 import { fitTestKerfs, fitTestLabel } from "@/lib/laser/fitTest";
+import { loadSwitchAsk, saveSwitchAsk, SWITCH_ASK_EVENT } from "@/lib/designKindSwitch";
 import { SETTING_TIPS } from "@/lib/settingGuides";
 import type { WorkplaneWorkspaceSettings } from "@/types/sketchforge";
 
@@ -268,6 +269,22 @@ function MachineGroup({ icon, title, note, children }: { icon: ReactNode; title:
   );
 }
 
+/** Whether switching a design explains itself first, kept up to date when the popup or Settings changes it. */
+function useSwitchAsk(): boolean {
+  const [ask, setAsk] = useState(true);
+  useEffect(() => {
+    const sync = () => setAsk(loadSwitchAsk());
+    sync();
+    window.addEventListener(SWITCH_ASK_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(SWITCH_ASK_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  return ask;
+}
+
 /**
  * Settings → Machines: what this person makes with, then the settings for each machine:
  * the 3D printer (passed in as `printerSettings`), and the laser and the sheet it cuts.
@@ -288,6 +305,7 @@ export function MachineSettings({
   printerSettings?: ReactNode;
 }) {
   const machines = useMachineChoice();
+  const switchAsk = useSwitchAsk();
   const preset = laserPresetById(workspace.laserPreset);
   const custom = preset.id === "custom";
   const models = lasersForBrand(preset.brand);
@@ -321,9 +339,17 @@ export function MachineSettings({
         {machines === "printer"
           ? "Every design is made for your 3D printer."
           : machines === "laser"
-            ? "New designs are laser cut. You can still start a 3D print design from New design."
-            : "Each new design asks whether it is printed or laser cut."}
+            ? "New designs are laser cut. You can still start a 3D print design from New design, or switch one at the top of the design."
+            : "Each new design asks whether it is printed or laser cut. You can switch a design later, at the top of the design."}
       </p>
+      {machineHasLaser(machines) || laserDesign ? (
+        <WorkspaceToggle
+          label="Explain before switching a design"
+          tip={SETTING_TIPS.switchAsk}
+          checked={switchAsk}
+          onChange={saveSwitchAsk}
+        />
+      ) : null}
       {printerSettings ? (
         <MachineGroup
           icon={<Printer3dIcon size={22} />}

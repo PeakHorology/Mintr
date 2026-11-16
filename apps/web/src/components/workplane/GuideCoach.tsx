@@ -2,6 +2,7 @@
 
 import { Check } from "lucide-react";
 import { useState } from "react";
+import { LaserIcon, Printer3dIcon } from "@/components/icons";
 import { GuideAuthorBadge } from "@/components/GuideAuthorBadge";
 import type { GuideAuthorColor, GuidePrompt } from "@/lib/mintrGuide";
 
@@ -11,6 +12,7 @@ export function GuideCoach({
   color,
   avatar,
   official = false,
+  onSwitchKind,
   onDismiss,
 }: {
   prompt: GuidePrompt;
@@ -18,6 +20,8 @@ export function GuideCoach({
   color?: GuideAuthorColor;
   avatar?: string;
   official?: boolean;
+  /** For a step that switches the design between 3D print and Laser cut: its button does it. */
+  onSwitchKind?: (kind: "print" | "laser") => void;
   onDismiss: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -38,6 +42,12 @@ export function GuideCoach({
       {prompt.heading && !prompt.complete ? <p className="intro-coach-heading">{prompt.heading}</p> : null}
       <p className="intro-coach-title">{prompt.title}</p>
       <p>{prompt.body}</p>
+      {prompt.switchTo && !prompt.complete && onSwitchKind ? (
+        <button type="button" className="guide-switch-kind" data-lesson-target="designKind" onClick={() => onSwitchKind(prompt.switchTo!)}>
+          {prompt.switchTo === "laser" ? <LaserIcon size={16} /> : <Printer3dIcon size={16} />}
+          <span>Switch to {prompt.switchTo === "laser" ? "Laser cut" : "3D print"}</span>
+        </button>
+      ) : null}
       {prompt.tip && !prompt.complete ? <p className="guide-tip">Tip: {prompt.tip}</p> : null}
       {checklist.length > 1 ? (
         <>

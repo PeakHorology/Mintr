@@ -4062,6 +4062,21 @@ button.lesson-target-hot {
   letter-spacing: 0.04em;
 }
 
+.guide-switch-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  color: var(--action-text);
+  font-weight: 800;
+  border: 1px solid var(--action-surface);
+  border-radius: var(--radius-md);
+  background: var(--action-surface);
+  cursor: pointer;
+}
+
 .intro-coach-toggle {
   justify-self: start;
   padding: 2px 0;
@@ -5317,6 +5332,25 @@ button.lesson-target-hot {
 }
 
 /* A laser design on the home page. Its own warm red, so mint stays Mintr's. */
+/* What a tutorial is for: quiet, beside the author's name. */
+.guide-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px 1px 6px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1.6;
+  white-space: nowrap;
+  border: 1px solid var(--control-border-strong);
+  border-radius: 999px;
+}
+
+.guide-kind-tag svg {
+  flex-shrink: 0;
+}
+
 .laser-design-mark {
   display: inline-flex;
   align-items: center;

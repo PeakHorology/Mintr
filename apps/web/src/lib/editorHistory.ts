@@ -33,7 +33,41 @@ export type EditorHistoryEntry = {
   meshVault?: EditorHistoryMeshVault;
   /** Short name of the change, when the editor recorded one. */
   label?: string;
+  /**
+   * Set on the step where the design was switched between 3D print and Laser cut: the kind it
+   * became. The parts are the same as the step before, so the fingerprint carries the kind too.
+   */
+  designKind?: HistoryDesignKind;
 };
+
+export type HistoryDesignKind = "print" | "laser";
+
+export function historyDesignKind(value: unknown): HistoryDesignKind | undefined {
+  return value === "print" || value === "laser" ? value : undefined;
+}
+
+/** The step a switch between 3D print and Laser cut leaves in the history. */
+export function designKindHistoryEntry(shapes: WorkplaneShape[], selectedIds: string[], kind: HistoryDesignKind): EditorHistoryEntry {
+  const entry = editorHistoryEntry(shapes, selectedIds, kind === "laser" ? "Switched to Laser cut" : "Switched to 3D print");
+  return { ...entry, fingerprint: `${entry.fingerprint}#kind:${kind}`, designKind: kind };
+}
+
+/**
+ * The kind a design is at a step of its history, read from the switches recorded in it: the last
+ * one at or before the step, or the opposite of the first one after it. Null when the history
+ * holds no switch, so the design keeps the kind it has.
+ */
+export function designKindAtHistoryIndex(entries: readonly Pick<EditorHistoryEntry, "designKind">[], index: number): HistoryDesignKind | null {
+  for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
+    const kind = entries[at]?.designKind;
+    if (kind) return kind;
+  }
+  for (let at = Math.max(0, index + 1); at < entries.length; at += 1) {
+    const kind = entries[at]?.designKind;
+    if (kind) return kind === "laser" ? "print" : "laser";
+  }
+  return null;
+}
 
 export type EditorHistoryState = {
   entries: EditorHistoryEntry[];
@@ -444,7 +478,13 @@ export function boundedEditorHistory(entries: EditorHistoryEntry[]) {
 export function appendEditorHistorySnapshot(entries: EditorHistoryEntry[], requestedIndex: number, entry: EditorHistoryEntry) {
   const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
   const current = entries[index];
-  if (current?.fingerprint === entry.fingerprint) {
+  // A switch between 3D print and Laser cut leaves the parts alone, so the step after one is
+  // the same scene unless a part really changed.
+  const sameScene = current && (
+    current.fingerprint === entry.fingerprint
+    || (!entry.designKind && current.designKind && current.fingerprint === `${entry.fingerprint}#kind:${current.designKind}`)
+  );
+  if (current && sameScene) {
     const selectionChanged = current.selectedIds.join("\0") !== entry.selectedIds.join("\0");
     return {
       entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? { ...candidate, selectedIds: entry.selectedIds } : candidate) : entries,
@@ -491,6 +531,7 @@ export function hydrateEditorHistoryState(
           estimatedBytes: entry.estimatedBytes,
           ...(entry.meshVault ? { meshVault: entry.meshVault } : {}),
           ...(typeof entry.label === "string" && entry.label.trim() ? { label: entry.label.trim() } : {}),
+          ...(historyDesignKind(entry.designKind) ? { designKind: historyDesignKind(entry.designKind) } : {}),
         } satisfies EditorHistoryEntry;
       }
       return editorHistoryEntry(

@@ -64,6 +64,15 @@ describe("sage guides", () => {
     expect(searchSageGuides("finger joint box")[0]?.guide.title).toBe("Box maker");
   });
 
+  it("explains the 3D print / Laser cut switch", () => {
+    const guide = lookupSageGuide("design-kind");
+    expect(guide?.title).toBe("3D print or Laser cut");
+    expect(guide?.what).toMatch(/parts stay as they are/i);
+    expect(guide?.steps.join(" ")).toMatch(/saved as a step when you make a guide/i);
+    expect(searchSageGuides("switch design to laser cut").some((hit) => hit.guide.title === "3D print or Laser cut")).toBe(true);
+    expect(SETTING_TIPS.machines).toMatch(/switch a design later/i);
+  });
+
   it("finds nothing for filler or nonsense", () => {
     expect(searchSageGuides("")).toEqual([]);
     expect(searchSageGuides("how do I")).toEqual([]);

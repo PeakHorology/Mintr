@@ -1,5 +1,6 @@
 import { PLATE_GUIDE_ID, POCKET_GUIDE_ID } from "@/lib/builtinGuides";
 import { withCsgMeta } from "@/lib/csgTree";
+import type { GuideKinds } from "@/lib/mintrGuide";
 import { sceneShape } from "@/lib/shapeCatalog";
 import { aabbsOverlap, worldAabb } from "@/lib/shapeBounds";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
@@ -265,6 +266,8 @@ export type Tutorial = {
   title: string;
   summary: string;
   length: string;
+  /** What it is for, shown as a small tag on its card. */
+  kinds: GuideKinds;
 };
 
 export const TUTORIALS: Tutorial[] = [
@@ -273,18 +276,21 @@ export const TUTORIALS: Tutorial[] = [
     title: LESSON_PROJECT_NAME,
     summary: "Place a box, turn a cylinder into a hole, and group them to cut through.",
     length: "6 steps",
+    kinds: "print",
   },
   {
     id: PLATE_GUIDE_ID,
     title: "A plate from a sketch",
     summary: "Draw a rectangle on the workplane, extrude it, then chamfer every edge.",
     length: "2 steps",
+    kinds: "print",
   },
   {
     id: POCKET_GUIDE_ID,
     title: "A pocket in a block",
     summary: "Place a box, then cut a pocket into the top with Pad/Pocket.",
     length: "2 steps",
+    kinds: "print",
   },
 ];
 

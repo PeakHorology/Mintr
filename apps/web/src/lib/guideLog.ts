@@ -42,6 +42,7 @@ export function slimGuideEntry(entry: EditorHistoryEntry): EditorHistoryEntry {
     fingerprint: entry.fingerprint,
     estimatedBytes: JSON.stringify(shapes).length,
     ...(entry.label ? { label: entry.label } : {}),
+    ...(entry.designKind ? { designKind: entry.designKind } : {}),
   };
   slimCache.set(entry, slim);
   slimCache.set(slim, slim);

@@ -9,9 +9,11 @@ import { gearPatchForFootprint } from "@/lib/gearProfile";
 import type { MirrorSide } from "@/lib/mirrorCopy";
 import { AlignOverlay, CircularPatternOverlay, MirrorOverlay, type AlignOverlayState, type CircularPatternOverlayState, type MirrorOverlayState } from "@/components/workplane/ActionOverlays";
 import { ShapeInspector, SnapGridControl, TYPED_DIMENSION_MAX_MM, type ShapeInspectorUpdateOptions, type SmoothInspectorControls } from "@/components/workplane/ShapeInspector";
-import { LaserIcon, ToolbarDropToWorkplaneIcon, ToolbarEraserIcon } from "@/components/icons";
+import { ToolbarDropToWorkplaneIcon, ToolbarEraserIcon } from "@/components/icons";
 import { objectSnapTolerance, snapAabbFromShape, snapMovingAabb, unionSnapAabbs, type FaceMatePose, type ObjectSnapResult } from "@/lib/objectSnap";
 import { PeakTipButton } from "@/components/workplane/ToolNameTooltip";
+import { DesignKindSwitch } from "@/components/workplane/DesignKindSwitch";
+import { switchDesignKind } from "@/lib/designKindSwitch";
 import { XrayViewPanel } from "@/components/workplane/XrayViewPanel";
 import { WorkplaneDimensionsControl } from "@/components/workplane/WorkplaneDimensionsControl";
 import { WorkplaneEmptyCoach } from "@/components/workplane/WorkplaneEmptyCoach";
@@ -367,6 +369,10 @@ export type WorkplaneViewportProps = {
   onSettingsClose?: () => void;
   /** Machine settings' fit test: adds the comb and key to the design. */
   onAddFitTest?: () => void;
+  /** A tutorial or guide is open, so the design keeps the kind it was made as. */
+  tutorialDesign?: boolean;
+  /** The editor asking for the design to become this kind: a guide's switch step, or undo and redo. */
+  designKindRequest?: { kind: "print" | "laser"; nonce: number } | null;
   modifierActive?: boolean;
   /** When true, keep the object selection outline visible while a modifier tool is active. */
   modifierPreserveSelection?: boolean;
@@ -525,6 +531,8 @@ export function WorkplaneViewport({
   settingsSection,
   onSettingsClose,
   onAddFitTest,
+  tutorialDesign = false,
+  designKindRequest = null,
   modifierActive = false,
   modifierPreserveSelection = false,
   modifierPreviewActive = false,
@@ -1009,6 +1017,16 @@ export function WorkplaneViewport({
     }
     onWorkspaceSettingsChange?.({ workspace: normalizedWorkspace, snap: normalizedSnap });
   }, [onWorkspaceSettingsChange]);
+
+  // The settings live here, so a switch the editor asks for is made here and reported back like any other.
+  const designKindRequestDoneRef = useRef(0);
+  useEffect(() => {
+    // Each request is acted on once, so an old one never undoes a switch made since.
+    if (!designKindRequest || designKindRequestDoneRef.current === designKindRequest.nonce) return;
+    designKindRequestDoneRef.current = designKindRequest.nonce;
+    if (workspaceRef.current.designKind === designKindRequest.kind) return;
+    applyWorkspaceSettings(switchDesignKind(workspaceRef.current, designKindRequest.kind));
+  }, [applyWorkspaceSettings, designKindRequest]);
 
   useLayoutEffect(() => {
     const nextKey = workspaceSettingsKey ?? null;
@@ -4713,17 +4731,19 @@ export function WorkplaneViewport({
     <main className="workplane-stage">
       <div className="workplane-canvas-host">
       {printerWarning ? <div className="printer-bed-warning" role="status">{printerWarning}</div> : null}
-      {isLaserDesign(workspace) ? (
-        <button
-          type="button"
-          className="laser-design-chip"
-          title="Change the laser or the sheet"
-          onClick={() => window.dispatchEvent(new CustomEvent("sketchforge:open-workspace-settings", { detail: { section: "machines" } }))}
-        >
-          <LaserIcon size={15} />
-          <span>{laserDesignLabel(workspace)}</span>
-        </button>
-      ) : null}
+      <div className="design-kind-bar">
+        <DesignKindSwitch workspace={workspace} shapes={shapes} onChange={applyWorkspaceSettings} tutorial={tutorialDesign} />
+        {isLaserDesign(workspace) ? (
+          <button
+            type="button"
+            className="laser-design-chip"
+            title="Change the laser or the sheet"
+            onClick={() => window.dispatchEvent(new CustomEvent("sketchforge:open-workspace-settings", { detail: { section: "machines" } }))}
+          >
+            <span>{laserDesignLabel(workspace).replace(/^Laser · /, "")}</span>
+          </button>
+        ) : null}
+      </div>
       <div
         className="view-cube"
         aria-label="View orientation cube — drag to orbit, click a face to snap"

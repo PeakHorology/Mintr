@@ -32,8 +32,10 @@ import {
   markLessonSeeded,
 } from "@/lib/introProject";
 import { builtinGuideSession } from "@/lib/builtinGuides";
+import { switchDesignKind } from "@/lib/designKindSwitch";
 import {
   guideSessionFor,
+  guideStartKind,
   guideStartShapes,
   playbackProjectId,
   readGuideCatalog,
@@ -970,8 +972,14 @@ export default function Home() {
         const end = Math.min(document.history.length - 1, Math.max(0, document.historyIndex ?? document.history.length - 1));
         const history = document.history.slice(0, end + 1);
         const session: GuideSession = { id, guide: document.guide, history };
-        rememberGuideSession(session, path);
+        // A print design's file leaves its kind out; then the card keeps the tag it has, or says 3D print.
+        rememberGuideSession(session, path, document.project.workspace?.designKind);
         const shapes = guideStartShapes(history, document.guide.steps);
+        // A guide that switches between 3D print and Laser cut opens as the kind it starts as.
+        const startKind = guideStartKind(history, document.guide.steps);
+        const guideWorkspace = startKind
+          ? switchDesignKind(normalizeWorkspaceSettings(document.project.workspace ?? DEFAULT_WORKPLANE_WORKSPACE), startKind)
+          : document.project.workspace;
         const now = Date.now();
         const existing = projectsRef.current.find((project) => project.id === id);
         const project: DashboardProject = {
@@ -985,7 +993,7 @@ export default function Home() {
           thumbnailUrlDark: existing?.thumbnailUrlDark ?? null,
           thumbnailVersion: existing?.thumbnailVersion,
           revision: now,
-          workspace: document.project.workspace,
+          workspace: guideWorkspace,
           snapGrid: document.project.snapGrid,
           folderId: existing?.folderId ?? null,
           filePath: null,
@@ -1651,7 +1659,7 @@ export default function Home() {
     if (!session) return;
     const existing = projectsRef.current.find((project) => project.id === id);
     if (existing && !restart) {
-      rememberGuideSession(session, null);
+      rememberGuideSession(session, null, "print");
       openEditor(id, { allowMissingFromStorage: true });
       return;
     }
@@ -2220,8 +2228,8 @@ export default function Home() {
             hasMatchingSavedFile={projectMatchesSavedFile(activeProject)}
             hostNotice={editorHostNotice}
             guidePlayback={activeProjectId ? (builtinGuideSession(activeProjectId) ?? guideSessionFor(activeProjectId)) : null}
-            onGuidePublished={(session, path) => {
-              rememberGuideSession(session, path);
+            onGuidePublished={(session, path, savedKind) => {
+              rememberGuideSession(session, path, savedKind);
               setGuideCatalogTick((tick) => tick + 1);
             }}
             onGuideCompleted={() => {

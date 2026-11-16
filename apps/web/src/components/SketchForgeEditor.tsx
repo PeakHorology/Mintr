@@ -138,7 +138,7 @@ import {
 } from "@/lib/importedBrepSource";
 import { meshDataToTransfer, runManifoldBooleanInWorker, warmManifoldBooleanWorker } from "@/lib/manifoldBooleanClient";
 import { cloneWorkplaneShapeSnapshot, compactEdgeTreatmentHistory, edgeTreatmentAppliedFrame, lastEditableEdgeTreatment, restoreShapeBeforeEdgeTreatment } from "@/lib/edgeTreatmentHistory";
-import { appendEditorHistorySnapshot, editorHistoryEntry, expandHistoryShapes, groupingMotionForSceneChange, historyShapeMissingTessellation, historyShapeNeedsRemesh, historyStepLabel, hydrateEditorHistoryState, projectShapesFingerprint, type EditorHistoryEntry, type EditorHistoryState } from "@/lib/editorHistory";
+import { appendEditorHistorySnapshot, designKindAtHistoryIndex, designKindHistoryEntry, editorHistoryEntry, expandHistoryShapes, groupingMotionForSceneChange, historyShapeMissingTessellation, historyShapeNeedsRemesh, historyStepLabel, hydrateEditorHistoryState, projectShapesFingerprint, type EditorHistoryEntry, type EditorHistoryState } from "@/lib/editorHistory";
 import { faceSampleForSide, faceToFaceMate, layFaceOnWorkplane } from "@/lib/objectSnap";
 import { modelActionLabel, modelActionNeedsConsent, modelGrantKey, readModelsEnabled, writeModelsEnabled } from "@/lib/modelBridge";
 import { createLocalId } from "@/lib/localIds";
@@ -451,7 +451,7 @@ import { guideMinutes, guidePrompt, guideStartIndex, proposeGuideSteps, type Gui
 import { applyGuideDraft, readGuideAuthor, readGuideDraft, shrinkPicture, writeGuideAuthor, writeGuideDraft } from "@/lib/guideAuthoring";
 import { buildPeakcadDocument, packMintrGuideText, serializeMintrGuide } from "@/lib/peakcadDocument";
 import { designFontLibrary } from "@/lib/customFontStore";
-import { crystalReach, CUT_FILE_STYLES, isCrystalDesign, isLaserDesign, laserMachineName, loadMachineChoice, machineHasLaser, materialById, materialLabel, sheetThickness } from "@/lib/laserMachine";
+import { crystalReach, CUT_FILE_STYLES, isCrystalDesign, isLaserDesign, laserMachineName, loadMachineChoice, machineHasLaser, materialById, materialLabel, sheetThickness, type DesignKind } from "@/lib/laserMachine";
 import { buildCutLayout, cutLayoutDxf, cutLayoutSvg, footprintOutline, lengthLabel } from "@/lib/laser/cutFile";
 import { nestOutlines, overlappingGroups, placePoint } from "@/lib/laser/shapeNest";
 import { fitTestKerfs, fitTestLayout } from "@/lib/laser/fitTest";
@@ -1444,7 +1444,8 @@ export function SketchForgeEditor({
   hostNotice?: { seq: number; message: string } | null;
   /** Author history for a .mintrguide. The learner's undo stack stays separate. */
   guidePlayback?: GuideSession | null;
-  onGuidePublished?: (session: GuideSession, path: string | null) => void;
+  /** `savedKind` is what the design is when the guide is saved: 3D print or Laser cut. */
+  onGuidePublished?: (session: GuideSession, path: string | null, savedKind: DesignKind) => void;
   onGuideCompleted?: (id: string) => void;
   /** Laser designs to offer in Send to laser. */
   laserDesigns?: readonly { id: string; name: string; crystal?: boolean }[];
@@ -3126,17 +3127,52 @@ export function SketchForgeEditor({
     [finalizeInteractionHistory],
   );
 
+  // The 3D view owns the workspace settings, so the editor asks it to switch the design's kind.
+  // `designKindFromHistoryRef` names a kind that undo, redo or the History panel is putting back,
+  // so that change is not recorded as a new switch.
+  const designKindFromHistoryRef = useRef<DesignKind | null>(null);
+  const [designKindRequest, setDesignKindRequest] = useState<{ kind: DesignKind; nonce: number } | null>(null);
   const updateProjectWorkspaceSettings = useCallback(
     (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => {
+      const kindBefore = workspaceSettingsRef.current.designKind;
+      const kindAfter = settings.workspace.designKind;
+      workspaceSettingsRef.current = settings.workspace;
       setWorkspaceSettings(settings.workspace);
       setSnapGrid(normalizeSnapGrid(settings.snap, DEFAULT_SNAP_GRID));
+      if (kindBefore !== kindAfter) {
+        const fromHistory = designKindFromHistoryRef.current === kindAfter;
+        designKindFromHistoryRef.current = null;
+        // Switching between 3D print and Laser cut is a step of its own: undo takes it back, and
+        // Save as guide turns it into a step the learner is asked to do.
+        if (!fromHistory && historyWriteSuspendedRef.current === 0) {
+          const entry = designKindHistoryEntry(shapesRef.current, selectedIdsRef.current, kindAfter);
+          const result = appendEditorHistorySnapshot(historyRef.current, historyIndexRef.current, entry);
+          historyRef.current = result.entries;
+          historyIndexRef.current = result.index;
+          setHistory(result.entries);
+          setHistoryIndex(result.index);
+        }
+        // The parts are the same, so the save would otherwise think nothing changed.
+        lastProjectShapesSyncRef.current = "";
+        syncProjectShapes(shapesRef.current);
+      }
       if (!projectId || !onProjectWorkspaceChange) {
         return;
       }
       onProjectWorkspaceChange({ projectId, ...settings });
     },
-    [onProjectWorkspaceChange, projectId],
+    [onProjectWorkspaceChange, projectId, syncProjectShapes],
   );
+  const requestDesignKind = useCallback((kind: DesignKind, fromHistory: boolean) => {
+    if (workspaceSettingsRef.current.designKind === kind) return;
+    designKindFromHistoryRef.current = fromHistory ? kind : null;
+    setDesignKindRequest((current) => ({ kind, nonce: (current?.nonce ?? 0) + 1 }));
+  }, []);
+  /** After undo, redo or a jump in History: the design is the kind it was at that step. */
+  const syncDesignKindToHistory = useCallback((index: number) => {
+    const kind = designKindAtHistoryIndex(historyRef.current, index);
+    if (kind) requestDesignKind(kind, true);
+  }, [requestDesignKind]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
@@ -6967,6 +7003,7 @@ export function SketchForgeEditor({
     setHistoryIndex(nextIndex);
     setShapes(nextShapes);
     setSelectedIds(nextSelection);
+    syncDesignKindToHistory(nextIndex);
     if (groupingMotion) flashCadApply(groupingMotion.ids, undefined, groupingMotion.kind);
     setActiveFeatureId(null);
     setPlacementRuler((current) => {
@@ -6988,7 +7025,7 @@ export function SketchForgeEditor({
     } finally {
       historyWriteSuspendedRef.current -= 1;
     }
-  }, [flashCadApply, syncProjectShapes]);
+  }, [flashCadApply, syncDesignKindToHistory, syncProjectShapes]);
 
   const undo = useCallback(() => {
     void (async () => {
@@ -13912,6 +13949,7 @@ export function SketchForgeEditor({
       edgeFingerprints: edgeModifier ? fingerprintsForEdgeIds(edgeModifier.edges, edgeModifier.selectedEdgeIds) : undefined,
       alignMode,
       mirrorMode,
+      designKind: workspaceSettings.designKind,
     })
     : null;
   // A tutorial project keeps its guide after the tutorial ends, so Extrude asks for the typed
@@ -14092,7 +14130,7 @@ export function SketchForgeEditor({
         fonts: designFontLibrary(),
       })));
       const path = await saveGuideTextAs(text, guide.title);
-      onGuidePublished?.({ id: `guide:${guideDraft.guideId}`, guide, history: kept }, path);
+      onGuidePublished?.({ id: `guide:${guideDraft.guideId}`, guide, history: kept }, path, workspaceSettingsRef.current.designKind);
       setGuideDraft((current) => current ? { ...current, saving: false, saved: { path } } : current);
     } catch (error) {
       setGuideDraft((current) => current ? {
@@ -14688,6 +14726,8 @@ export function SketchForgeEditor({
           settingsSection={settingsSection}
           onSettingsClose={() => setSettingsOpen(false)}
           onAddFitTest={laserDesignOpen && !isCrystalDesign(workspaceSettings) ? addFitTest : undefined}
+          tutorialDesign={Boolean(guidePlayback) || lessonActive}
+          designKindRequest={designKindRequest}
           applyFlash={cadApplyFlash}
           sketchGuides={sketchActive ? {
             showGuides: sketchDoc.settings.showConstruction,
@@ -15713,6 +15753,7 @@ export function SketchForgeEditor({
           color={guidePlayback?.guide.color}
           avatar={guidePlayback?.guide.avatar}
           official={Boolean(guidePlayback?.guide.official)}
+          onSwitchKind={(kind) => requestDesignKind(kind, false)}
           onDismiss={() => setGuideCoachDismissed(true)}
         />
       ) : null}

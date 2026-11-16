@@ -34,7 +34,7 @@ import {
   tutorialsAreHidden,
   tutorialsOnHome,
 } from "@/lib/introProject";
-import { type GuideCatalogEntry, readGuideCatalog } from "@/lib/mintrGuide";
+import { type GuideCatalogEntry, guideCardKinds, readGuideCatalog } from "@/lib/mintrGuide";
 import { peakcadBasename } from "@/lib/peakcadDocument";
 import {
   folderKeepsProjectsInside,
@@ -45,6 +45,7 @@ import {
 } from "@/lib/folderLock";
 import { SageHomePanel } from "@/components/SageHomePanel";
 import { GuideAuthorBadge } from "@/components/GuideAuthorBadge";
+import { GuideKindTag } from "@/components/GuideKindTag";
 import {
   ARRANGE_DRAG_MIME,
   EDITOR_FADE_MS,
@@ -1417,7 +1418,10 @@ export function Dashboard({
                             <h3>{tutorial.title}</h3>
                             <span>{tutorial.length}</span>
                           </header>
-                          <p className="tutorial-card-meta"><GuideAuthorBadge author="Mintr" official size="sm" /></p>
+                          <p className="tutorial-card-meta">
+                            <GuideAuthorBadge author="Mintr" official size="sm" />
+                            <GuideKindTag kinds={tutorial.kinds} />
+                          </p>
                           <p>{tutorial.summary}</p>
                           <div className="tutorial-card-actions">
                             <button className="dashboard-primary" type="button" onClick={() => onOpenTutorial(tutorial.id)}>
@@ -1441,6 +1445,7 @@ export function Dashboard({
                           </header>
                           <p className="tutorial-card-meta">
                             <GuideAuthorBadge author={guide.author} color={guide.color} avatar={guide.avatar} official={guide.official} size="sm" />
+                            <GuideKindTag kinds={guideCardKinds(guide, projects.find((project) => project.id === guide.id)?.workspace?.designKind)} />
                           </p>
                           {guide.summary && guide.summary !== `A guide by ${guide.author}.` ? <p>{guide.summary}</p> : null}
                           <div className="tutorial-card-actions">

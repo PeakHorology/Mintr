@@ -1,6 +1,6 @@
 import { hydrateClipboardShape, hydrateHistoryMeshBlob, jsonSafeShape } from "@/lib/shapeJson";
 import { normalizeSnapGrid, normalizeWorkspaceSettings } from "@/lib/workplaneSettings";
-import type { EditorHistoryEntry, EditorHistoryMeshBlob, EditorHistoryMeshVault } from "@/lib/editorHistory";
+import { historyDesignKind, type EditorHistoryEntry, type EditorHistoryMeshBlob, type EditorHistoryMeshVault } from "@/lib/editorHistory";
 import { isGuideAuthorColor, type MintrGuide } from "@/lib/mintrGuide";
 import { designFontsFor, normalizeDesignFonts, type DesignFont } from "@/lib/customFontStore";
 import { LASER_SETTING_KEYS } from "@/lib/laserMachine";
@@ -126,6 +126,7 @@ function jsonSafeHistoryEntry(entry: EditorHistoryEntry): EditorHistoryEntry {
     estimatedBytes: asFiniteNumber(entry.estimatedBytes, 0),
     meshVault: meshVault && Object.keys(meshVault).length ? meshVault : undefined,
     label: label || undefined,
+    designKind: historyDesignKind(entry.designKind),
   };
 }
 
@@ -148,6 +149,8 @@ function hydrateHistoryEntry(entry: EditorHistoryEntry): EditorHistoryEntry {
     estimatedBytes: asFiniteNumber(entry.estimatedBytes, 0),
     ...(meshVault && Object.keys(meshVault).length ? { meshVault } : {}),
     ...(typeof entry.label === "string" && entry.label.trim() ? { label: entry.label.trim() } : {}),
+    // Spread above may carry anything a file says; only a real kind is kept.
+    designKind: historyDesignKind(entry.designKind),
   };
 }
 

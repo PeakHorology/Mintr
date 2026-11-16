@@ -23,7 +23,10 @@ export function noteIsFeatured(note: string): boolean {
  * Each item is one or two short sentences in plain English, saying what you can now do.
  * Fixes start with "Fixed:" and take one line each.
  */
-export const UNRELEASED_NOTES: string[] = [];
+export const UNRELEASED_NOTES: string[] = [
+  "If you have a laser, switch a design between 3D print and Laser cut with the new switch at the top of the design. Mintr tells you what will happen first, and your parts stay as they are.",
+  "Guides remember the switch too: when you make a guide from a design you switched partway, the learner gets a step with a button to switch.",
+];
 
 export const RELEASE_NOTES: ReleaseNotes[] = [
   {

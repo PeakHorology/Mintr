@@ -49,7 +49,7 @@ export function NewDesignChooser({
             </button>
           ))}
         </div>
-        <p className="new-design-note">A design stays the kind you choose. Settings → Machines sets what you make with.</p>
+        <p className="new-design-note">You can switch a design later, at the top of the design. Settings → Machines sets what you make with.</p>
       </div>
     </section>
   );
