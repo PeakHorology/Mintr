@@ -238,6 +238,7 @@ function NumberSetting({
       <span>{label}</span>
       <input
         type="number"
+        inputMode="decimal"
         value={draft}
         min={min}
         max={max}

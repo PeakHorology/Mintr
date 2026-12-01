@@ -1524,12 +1524,21 @@ button.parts-tree-toggle:hover {
   border: 1px solid transparent;
   border-radius: var(--radius-lg);
   cursor: grab;
-  touch-action: manipulation;
+  /* Up and down scrolls the catalog; a sideways finger drags the shape out (lib/shapeAssetDrag). */
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   transition:
     background 120ms ease,
     border-color 120ms ease,
     box-shadow 120ms ease,
     transform var(--motion-press) var(--motion-ease);
+}
+
+.shape-sidebar-item.finger-dragging {
+  opacity: 0.55;
+  border-color: var(--peak-border);
 }
 
 .shape-sidebar-item:active {

@@ -5,16 +5,20 @@ import {
   guideFilename,
   peakcadFilename,
   serializePeakcadDocument,
+  packPeakcadText,
   parsePeakcadDocument,
+  unpackPeakcadText,
   type PeakcadDocument,
 } from "@/lib/peakcadDocument";
 import { downloadTextFile } from "@/lib/downloadFile";
+import { pickFilesOnIpad } from "@/lib/ipadFiles";
 
 export type PeakcadFileApi = {
   isDesktop?: boolean;
   defaultDir?: () => Promise<string | null>;
   open?: () => Promise<{ path: string; text: string } | null>;
   read?: (filePath: string) => Promise<{ path: string; text: string }>;
+  readHead?: (filePath: string) => Promise<string>;
   write?: (payload: { path: string; text: string }) => Promise<{ path: string }>;
   saveAs?: (payload: { text: string; defaultName: string; kind?: "guide" }) => Promise<{ path: string } | null>;
   writeNew?: (payload: { text: string; defaultName: string }) => Promise<{ path: string } | null>;
@@ -115,7 +119,9 @@ export async function openPeakcadFileText(): Promise<{ text: string; path: strin
     if (!result) return null;
     return { text: result.text, path: result.path };
   }
-  const file = await pickBrowserFile();
+  // The iPad app opens its own file picker (Files, iCloud Drive); null means this isn't the iPad app.
+  const picked = await pickFilesOnIpad();
+  const file = picked === null ? await pickBrowserFile() : picked[0] ?? null;
   if (!file) return null;
   return { text: await file.text(), path: null };
 }
@@ -123,7 +129,7 @@ export async function openPeakcadFileText(): Promise<{ text: string; path: strin
 export async function openPeakcadFile(): Promise<OpenedPeakcadFile | null> {
   const opened = await openPeakcadFileText();
   if (!opened) return null;
-  return { document: parsePeakcadDocument(opened.text), path: opened.path };
+  return { document: parsePeakcadDocument(await unpackPeakcadText(opened.text)), path: opened.path };
 }
 
 export async function readPeakcadPathText(filePath: string): Promise<{ text: string; path: string }> {
@@ -135,30 +141,45 @@ export async function readPeakcadPathText(filePath: string): Promise<{ text: str
   return { text: result.text, path: result.path };
 }
 
+/**
+ * The start of a project file, enough to tell whether it is password locked without loading
+ * the whole design. Null when this desktop app is too old to read just the start.
+ */
+export async function readPeakcadPathHead(filePath: string): Promise<string | null> {
+  const desktop = fileApi();
+  if (!desktop?.readHead) return null;
+  return desktopCall(() => desktop.readHead!(filePath));
+}
+
 export async function readPeakcadPath(filePath: string): Promise<OpenedPeakcadFile> {
   const result = await readPeakcadPathText(filePath);
-  return { document: parsePeakcadDocument(result.text), path: result.path };
+  return { document: parsePeakcadDocument(await unpackPeakcadText(result.text)), path: result.path };
 }
 
 export async function writePeakcadPath(filePath: string, document: PeakcadDocument) {
   await writePeakcadText(filePath, serializePeakcadDocument(document));
 }
 
-/** Write already-serialized project text (see serializePeakcadDocument). */
+/**
+ * Write already-serialized project text (see serializePeakcadDocument). Plain project text is
+ * packed on the way out; packed or password-locked text is written as it is.
+ */
 export async function writePeakcadText(filePath: string, text: string) {
   const desktop = fileApi();
   if (!desktop?.write) {
     throw new Error("Saving to a file path is only available in the Mintr desktop app.");
   }
-  await desktopCall(() => desktop.write!({ path: filePath, text }));
+  const packed = await packPeakcadText(text);
+  await desktopCall(() => desktop.write!({ path: filePath, text: packed }));
 }
 
 export async function savePeakcadAs(document: PeakcadDocument, suggestedName: string): Promise<string | null> {
   return savePeakcadTextAs(serializePeakcadDocument(document), suggestedName);
 }
 
-export async function savePeakcadTextAs(text: string, suggestedName: string): Promise<string | null> {
+export async function savePeakcadTextAs(plainText: string, suggestedName: string): Promise<string | null> {
   const defaultName = peakcadFilename(suggestedName);
+  const text = await packPeakcadText(plainText);
   const desktop = fileApi();
   if (desktop?.saveAs) {
     const result = await desktopCall(() => desktop.saveAs!({ text, defaultName }));
@@ -190,14 +211,14 @@ export async function resolveDesktopPeakcadTextByName(suggestedName: string): Pr
 export async function resolveDesktopPeakcadByName(suggestedName: string): Promise<OpenedPeakcadFile | null> {
   const result = await resolveDesktopPeakcadTextByName(suggestedName);
   if (!result) return null;
-  return { document: parsePeakcadDocument(result.text), path: result.path };
+  return { document: parsePeakcadDocument(await unpackPeakcadText(result.text)), path: result.path };
 }
 
 export async function writeNewDesktopPeakcad(document: PeakcadDocument, suggestedName: string): Promise<string | null> {
   const desktop = fileApi();
   if (!desktop?.writeNew) return null;
   const result = await desktop.writeNew({
-    text: serializePeakcadDocument(document),
+    text: await packPeakcadText(serializePeakcadDocument(document)),
     defaultName: peakcadFilename(suggestedName),
   });
   return result?.path ?? null;

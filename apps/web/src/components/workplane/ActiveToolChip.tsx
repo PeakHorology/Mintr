@@ -1,6 +1,8 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
+import { useTouchText } from "@/lib/touchText";
+import { useTabletLayout } from "@/lib/useTabletLayout";
 
 /**
  * Where the chip goes so a tool's own panel does not cover it: its usual place, or just below the
@@ -33,6 +35,8 @@ export function ActiveToolChip({
   const usualTopRef = useRef<number | null>(null);
   const [top, setTop] = useState<number | null>(null);
   const shown = visible && Boolean(label);
+  const tablet = useTabletLayout();
+  const touchCopy = useTouchText();
 
   useLayoutEffect(() => {
     if (!shown) {
@@ -64,10 +68,24 @@ export function ActiveToolChip({
     return null;
   }
 
+  // On the iPad there is usually no Esc key, so a tool that cancels with Esc gets a Cancel button.
+  const escCancels = tablet && Boolean(hint && /\bEsc\b/.test(hint));
+  const shownHint = hint ? touchCopy(hint) : "";
+
   return (
     <div ref={chipRef} className="active-tool-chip" role="status" aria-live="polite" style={top === null ? undefined : { top }}>
       <strong>{label}</strong>
-      {hint ? <span>{hint}</span> : null}
+      {shownHint ? <span>{shownHint}</span> : null}
+      {escCancels ? (
+        <button type="button" className="active-tool-chip-cancel" onClick={pressEscape}>
+          Cancel
+        </button>
+      ) : null}
     </div>
   );
+}
+
+/** Every tool that shows "Esc to cancel" listens for the Esc key, so Cancel presses one. */
+function pressEscape() {
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
 }

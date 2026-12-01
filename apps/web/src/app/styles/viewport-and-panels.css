@@ -622,6 +622,43 @@
   margin-left: 8px;
 }
 
+/* With the name box in the header, the close button, name and icons share one centred line. */
+.shape-inspector-header:has(.shape-inspector-name) {
+  align-items: center;
+  padding: 10px 12px 10px 9px;
+}
+
+.shape-inspector-header:has(.shape-inspector-name) .shape-inspector-title {
+  align-items: center;
+}
+
+/* The part's name, typed straight into the header. It reads as a title until you click it. */
+.shape-inspector-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 4px 0 2px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--peak-text);
+  font: inherit;
+  font-size: var(--text-xl);
+  font-weight: 800;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+}
+
+.shape-inspector-name:hover:not(:disabled) {
+  border-color: var(--peak-border);
+}
+
+.shape-inspector-name:focus {
+  border-color: #74bdf0;
+  box-shadow: var(--focus-ring-soft);
+  outline: none;
+}
+
 .shape-inspector-header strong {
   flex: 1 1 auto;
   min-width: 0;
@@ -954,6 +991,74 @@
 
 .property-card-header:hover {
   color: var(--accent-text);
+}
+
+/* Volume and area, one quiet line under Solid and Hole. */
+.shape-measure-line {
+  margin: -2px 14px 10px;
+  color: var(--peak-text-muted);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  line-height: 1.35;
+  text-align: center;
+}
+
+/* Volume and area each stay whole; a narrow panel puts area on its own line. */
+.shape-measure-line span {
+  white-space: nowrap;
+}
+
+/* Reshape wears Mintr brown, so it reads as the part's own shaping tools. */
+.reshape-card {
+  border: 1px solid color-mix(in srgb, var(--action-surface) 22%, transparent);
+  background: color-mix(in srgb, var(--action-surface) 6%, var(--glass-surface-strong));
+}
+
+.reshape-card .property-card-header {
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+.reshape-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reshape-card .property-card-header .reshape-card-title svg {
+  transform: none;
+}
+
+.reshape-card-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--action-surface);
+  color: var(--action-text);
+  font-size: var(--text-xs);
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.reshape-card--active {
+  border-color: color-mix(in srgb, var(--action-surface) 45%, transparent);
+}
+
+.reshape-card .property-list {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--action-surface) 18%, transparent);
+}
+
+.reshape-card .reshape-plain-button {
+  width: 100%;
+  margin-top: 6px;
+  border: 1px solid var(--accent-text);
+  background: transparent;
+  color: var(--accent-text);
+}
+
+.reshape-card .reshape-plain-button:hover:not(:disabled) {
+  background: var(--action-surface);
+  color: var(--action-text);
 }
 
 .shape-size-world {
@@ -3571,3 +3676,38 @@
   font-weight: 700;
 }
 
+
+/*
+ * Touch screens (an iPad, a touch laptop). A finger is bigger than a mouse pointer, so the
+ * buttons people tap most get more room, and the 3D view keeps every gesture for itself.
+ */
+.three-workplane-host {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@media (pointer: coarse) {
+  html,
+  body {
+    -webkit-tap-highlight-color: transparent;
+    /* Scrolling panels still scroll; a pinch on them no longer zooms the whole app. */
+    touch-action: pan-x pan-y;
+  }
+
+  .editor-file-action {
+    height: 38px;
+    padding: 0 11px;
+  }
+
+  .parts-tree-action {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* There is no hover on a finger, so the row's Hide and Lock stay in reach. */
+  .parts-tree-actions {
+    display: flex;
+  }
+}

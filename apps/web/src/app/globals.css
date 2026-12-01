@@ -3,3 +3,11 @@
 @import "./styles/editor-chrome.css";
 @import "./styles/sketch-and-tools.css";
 @import "./styles/viewport-and-panels.css";
+@import "./styles/tablet.css";
+
+/* The Mintr app on a Mac (lib/macShell.ts sets data-shell). The Mac runs the iPad app, which
+   treats a held mouse button as a long press and flashes grey on a click. Neither belongs here. */
+html[data-shell="mac"] {
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}

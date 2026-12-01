@@ -1,0 +1,52 @@
+Mintr Privacy Policy
+====================
+
+Mintr is made by PeakHorologyLLC. This explains what Mintr does with your information.
+The short version: your designs stay with you, and we only hear from you when you write to us.
+
+No account, no tracking
+-----------------------
+Mintr has no accounts and no sign-in. It does not use analytics, advertising or tracking of
+any kind, and it does not sell or share information about you.
+
+Your designs
+------------
+Your designs, fonts, pictures and settings are kept on your own device.
+
+- On iPad and Mac, if iCloud Drive is turned on, your designs are also kept in the Mintr folder
+  of your iCloud Drive so they can move between your devices. That is Apple's service, covered by
+  Apple's privacy policy. PeakHorologyLLC never sees those files.
+- Files you export or share go only where you send them.
+
+Photos and the camera
+---------------------
+Mintr uses the camera or your photos only when you choose a picture yourself, for example to
+trace it or to use it as a texture. The picture is worked on inside Mintr, on your device. It is
+not uploaded anywhere.
+
+Sending us feedback
+-------------------
+If you use Help > Send feedback, Mintr sends what you type in that form to us through Formspree
+(formspree.io), a form service: your email address, your message, any problem details you choose
+to add, and the version of Mintr you're using. Your design is not included. We use this only to
+read your note and reply to you, and we don't add you to any mailing list. You can ask us to
+delete it at any time.
+
+The browser and Windows versions
+--------------------------------
+In the browser version at app.mintr3d.com and the Windows app, everything above applies, and:
+
+- The Windows app checks GitHub (github.com) for new versions of Mintr. That check sends no
+  information about you or your designs.
+- In those versions, "Better (AI)" tracing downloads its tracer the first time you turn it on,
+  from jsDelivr (cdn.jsdelivr.net) and Hugging Face (huggingface.co). Your photo still never
+  leaves your device.
+
+Children
+--------
+Mintr does not knowingly collect information from children.
+
+Changes and contact
+-------------------
+If this policy changes, the new version will be in Mintr and on mintr3d.com. For questions, or to
+have your feedback deleted, contact PeakHorologyLLC through https://peakhorology.com.

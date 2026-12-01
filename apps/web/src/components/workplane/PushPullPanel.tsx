@@ -3,6 +3,7 @@
 import { Check, LoaderCircle, X } from "lucide-react";
 import { EdgeModifierSlider } from "@/components/workplane/EdgeModifierPanel";
 import type { WorkplaneWorkspaceSettings } from "@/types/sketchforge";
+import { useTouchText } from "@/lib/touchText";
 
 export function PushPullPanel({
   distance,
@@ -28,6 +29,7 @@ export function PushPullPanel({
   onCancel: () => void;
 }) {
   const limit = Math.max(1, maxDistance);
+  const touchCopy = useTouchText();
   return (
     <aside className="edge-modifier-panel" aria-label="Push Pull">
       <div className="edge-modifier-header">
@@ -40,12 +42,11 @@ export function PushPullPanel({
 
       <div className="edge-modifier-target">
         <strong>{targetName}</strong>
-        <span>Exact CAD body</span>
       </div>
 
       <div className="edge-modifier-selection-help">
         {prepared
-          ? "Drag a highlighted face, or type a distance. Click Apply to keep the change."
+          ? touchCopy("Drag a highlighted face, or type a distance. Click Apply to keep the change.")
           : "Loading flat faces from the CAD engine."}
       </div>
 

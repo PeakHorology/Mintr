@@ -2988,7 +2988,7 @@ async function handleCadModifierRequest(request: CadModifierWorkerRequest) {
       post({
         type: "error",
         requestId: request.requestId,
-        message: "The CAD engine files (OCCT) are missing or failed to load from /occt. Reinstall Mintr, or if you're developing locally, run `npm run copy:occt` and reload the page.",
+        message: "Mintr's 3D engine didn't start. Close Mintr and open it again. If it keeps happening, reinstall Mintr.",
         resetSession: true,
       });
       return;

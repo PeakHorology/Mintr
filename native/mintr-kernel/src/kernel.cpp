@@ -80,6 +80,7 @@ nlohmann::json handleKernelJob(const nlohmann::json& job) {
     if (type == "importStep") return handleImportStep(job);
     if (type == "buildRecipe") return handleBuildRecipe(job);
     if (type == "buildLoft") return handleBuildLoft(job);
+    if (type == "buildReshape") return handleBuildReshape(job);
     if (type == "buildRevolve") return handleBuildRevolve(job);
     if (type == "buildThread") return handleBuildThread(job);
     if (

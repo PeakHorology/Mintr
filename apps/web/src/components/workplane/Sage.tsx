@@ -6,6 +6,8 @@ import { createPortal } from "react-dom";
 import { SagePictureArt } from "@/components/workplane/SagePictures";
 import { lookupSageGuide, sageShortcut, type SageGuide } from "@/lib/sageGuides";
 import { useSageEnabled } from "@/lib/sagePreference";
+import { tabletLayoutActive } from "@/lib/tabletLayout";
+import { touchText } from "@/lib/touchText";
 
 type SageContextValue = {
   active: boolean;
@@ -55,7 +57,8 @@ export function SageProvider({ children }: { children: ReactNode }) {
   const shown = enabled && active;
 
   useEffect(() => {
-    if (readSageOn()) setActive(true);
+    // On the iPad Sage has no button: it is always on, and a press and hold asks it about a button.
+    if (tabletLayoutActive() || readSageOn()) setActive(true);
   }, []);
 
   useEffect(() => {
@@ -114,8 +117,20 @@ function SageHoverCard() {
       });
     };
 
+    // On the iPad a finger has no hover. A quick tap only runs the button; a press and hold shows
+    // Sage's card (rather than the short note), and the card stays after the finger lifts.
+    const tablet = tabletLayoutActive();
+    const finger = (event: Event) => tablet && event instanceof PointerEvent && event.pointerType !== "mouse";
+
     const onOver = (event: Event) => {
       const button = eventTargetButton(event);
+      if (finger(event)) {
+        // Any new touch puts the open card away; only a hold (onMenu) brings one up.
+        window.clearTimeout(timer);
+        current = null;
+        setTarget(null);
+        return;
+      }
       if (!button || button === current) return;
       window.clearTimeout(timer);
       current = button;
@@ -125,6 +140,7 @@ function SageHoverCard() {
     };
 
     const onOut = (event: PointerEvent) => {
+      if (finger(event)) return;
       const button = eventTargetButton(event);
       if (!button || button !== current) return;
       const next = event.relatedTarget;
@@ -140,7 +156,20 @@ function SageHoverCard() {
       setTarget(null);
     };
 
-    const onMenu = () => clear();
+    const onMenu = (event: MouseEvent) => {
+      // A press and hold on the iPad (lib/touchContextMenu.ts): show Sage's card for that button,
+      // and use the hold up so the button does not run.
+      const held = tablet ? eventTargetButton(event) : null;
+      if (held && lookupSageGuide(held.getAttribute("data-sage-key") || buttonName(held))) {
+        event.preventDefault();
+        event.stopPropagation();
+        window.clearTimeout(timer);
+        current = held;
+        show(held);
+        return;
+      }
+      clear();
+    };
 
     const onMove = () => {
       if (current && !current.isConnected) clear();
@@ -149,17 +178,21 @@ function SageHoverCard() {
     document.addEventListener("pointerover", onOver);
     document.addEventListener("pointerout", onOut);
     document.addEventListener("pointermove", onMove);
-    document.addEventListener("contextmenu", onMenu);
+    // Capture, so on the iPad Sage hears a hold before the button's own short note does.
+    document.addEventListener("contextmenu", onMenu, true);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerout", onOut);
       document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("contextmenu", onMenu);
+      document.removeEventListener("contextmenu", onMenu, true);
     };
   }, []);
 
   if (!target || typeof document === "undefined") return null;
+  // Sage only shows once switched on, after the page has drawn, so this can read the layout now.
+  const tablet = tabletLayoutActive();
+  const steps = target.guide.steps.map((step) => touchText(step)).filter(Boolean);
   const width = 320;
   const left = Math.max(12, Math.min(target.rect.left, window.innerWidth - width - 12));
   const below = target.rect.top + target.rect.height + 8;
@@ -180,10 +213,10 @@ function SageHoverCard() {
       {target.guide.picture ? <SagePictureArt key={target.guide.picture} picture={target.guide.picture} /> : null}
       <div className="sage-card-copy">
         <strong>{target.title}</strong>
-        {target.shortcut ? <span className="sage-card-shortcut">{target.shortcut}</span> : null}
-        <p>{target.guide.what}</p>
+        {target.shortcut && !tablet ? <span className="sage-card-shortcut">{target.shortcut}</span> : null}
+        <p>{touchText(target.guide.what)}</p>
         <ol>
-          {target.guide.steps.map((step) => <li key={step}>{step}</li>)}
+          {steps.map((step) => <li key={step}>{step}</li>)}
         </ol>
       </div>
     </div>,

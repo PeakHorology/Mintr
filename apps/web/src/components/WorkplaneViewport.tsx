@@ -105,7 +105,7 @@ import { tickTextureRise } from "@/lib/texture/texturePreviewMaterial";
 import { textureChosenFacesMesh, textureHoverFace, texturePictureGhost } from "@/lib/texture/textureGuides";
 import { pointOnStamp } from "@/lib/texture/texturedShape";
 import { normalizeSurfaceTexture } from "@/lib/texture/surfaceTexture";
-import { endShapeAssetDrag, getShapeAssetDrag } from "@/lib/shapeAssetDrag";
+import { endShapeAssetDrag, FINGER_SHAPE_DRAG_EVENT, getShapeAssetDrag, type FingerShapeDrag } from "@/lib/shapeAssetDrag";
 import {
   UI_THEME_CHANGED_EVENT,
 } from "@/lib/uiTheme";
@@ -227,6 +227,7 @@ import {
   startCameraTween,
   startSketchCameraTween,
   stopCameraCoast,
+  forgetOrbitPointer,
   syncViewCube,
   viewCubeFaceFromTarget,
 } from "@/components/viewport/camera";
@@ -259,6 +260,9 @@ import {
   syncRulerOverlay,
 } from "@/components/viewport/rulerMeasure";
 import { RulerOverlay } from "@/components/viewport/RulerOverlay";
+import { onPencilDown, pencilInUse, watchPencil } from "@/lib/pencilInput";
+import { TOUCH_HOLD_MS, touchHoldSelection, touchHoldStill } from "@/lib/touchHold";
+import { tabletLayoutActive } from "@/lib/tabletLayout";
 import {
   rebuildSelectionHelpers,
   setSelectionHelpersVisible,
@@ -677,6 +681,31 @@ export function WorkplaneViewport({
   const dragRef = useRef<DragState | null>(null);
   const dragMeshFingerprintRef = useRef("");
   const marqueeRef = useRef<MarqueeState | null>(null);
+  /** Fingers on the view right now. Only the first (the lead) works tools; the rest belong to the camera. */
+  const touchPointsRef = useRef(new Set<number>());
+  const touchLeadRef = useRef<number | null>(null);
+  /** A finger pressed on empty space (or on a part, once the Pencil is in use): it turns the view, and a quick still tap picks. */
+  const touchTapRef = useRef<{ pointerId: number; x: number; y: number; at: number; multi: boolean; pick?: string | null } | null>(null);
+  /** A finger drawing a sketch on a part: the camera stays still under it. */
+  const sketchTouchRef = useRef<number | null>(null);
+  // A finger resting on a part or on empty space: see lib/touchHold.
+  const touchHoldRef = useRef<{ pointerId: number; x: number; y: number; timer: number } | null>(null);
+  const clearTouchHold = useCallback(() => {
+    const hold = touchHoldRef.current;
+    if (!hold) return;
+    window.clearTimeout(hold.timer);
+    touchHoldRef.current = null;
+  }, []);
+  const startTouchHold = useCallback((pointerId: number, x: number, y: number, fire: () => void) => {
+    clearTouchHold();
+    const timer = window.setTimeout(() => {
+      if (touchHoldRef.current?.pointerId !== pointerId) return;
+      touchHoldRef.current = null;
+      fire();
+    }, TOUCH_HOLD_MS);
+    touchHoldRef.current = { pointerId, x, y, timer };
+  }, [clearTouchHold]);
+  useEffect(() => clearTouchHold, [clearTouchHold]);
   const transformRef = useRef<TransformDragState | null>(null);
   const lastResizeAnchorRef = useRef<ResizeAnchorMemory | null>(null);
   const lastStackClickRef = useRef<{ time: number; x: number; y: number; selectedId: string; hits: string[] } | null>(null);
@@ -908,6 +937,38 @@ export function WorkplaneViewport({
     },
     [onInteractionActiveChange, renderSelectionIds],
   );
+
+  useEffect(() => {
+    // Palms are filtered page-wide by watchPencil. What is left here: undoing what a resting hand
+    // began before the Pencil landed, and keeping the camera from holding on to cancelled touches.
+    watchPencil();
+    const stopListening = onPencilDown(() => {
+      const hadFingers = touchPointsRef.current.size > 0;
+      touchPointsRef.current.clear();
+      touchLeadRef.current = null;
+      touchTapRef.current = null;
+      sketchTouchRef.current = null;
+      clearTouchHold();
+      if (!hadFingers) return;
+      cancelActiveInteraction();
+      const state = threeRef.current;
+      if (state) {
+        forgetOrbitPointer(state.controls);
+        state.controls.enabled = true;
+      }
+    });
+    const host = hostRef.current;
+    // Once a tool holds a touch, a system cancel lands here and never reaches the camera.
+    const onCancel = (event: PointerEvent) => {
+      const state = threeRef.current;
+      if (state) forgetOrbitPointer(state.controls, event.pointerId);
+    };
+    host?.addEventListener("pointercancel", onCancel);
+    return () => {
+      stopListening();
+      host?.removeEventListener("pointercancel", onCancel);
+    };
+  }, [cancelActiveInteraction, clearTouchHold]);
 
   useEffect(() => {
     modifierEdgesRef.current = modifierEdges;
@@ -2962,19 +3023,29 @@ export function WorkplaneViewport({
     setHoverModifierEdgeId((current) => (current === null ? current : null));
   }, []);
 
-  const pickTransformHandle = useCallback((clientX: number, clientY: number) => {
+  /** `reach` (in pixels) also looks around the point, so a fingertip can grab a small handle. */
+  const pickTransformHandle = useCallback((clientX: number, clientY: number, reach = 0) => {
     const state = threeRef.current;
     if (!state || selectedIdsRef.current.length !== 1) {
       return null;
     }
 
     const rect = state.renderer.domElement.getBoundingClientRect();
-    state.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    state.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    state.raycaster.setFromCamera(state.pointer, state.camera);
-
-    const intersections = state.raycaster.intersectObjects(state.helperLayer.children, true);
-    const hit = intersections.find((entry) => typeof entry.object.userData.transformHandle === "string");
+    const offsets: Array<[number, number]> = [[0, 0]];
+    if (reach > 0) {
+      for (const ring of [reach / 2, reach]) {
+        for (let k = 0; k < 8; k += 1) offsets.push([Math.cos((k * Math.PI) / 4) * ring, Math.sin((k * Math.PI) / 4) * ring]);
+      }
+    }
+    let hit: THREE.Intersection | undefined;
+    for (const [dx, dy] of offsets) {
+      state.pointer.x = ((clientX + dx - rect.left) / rect.width) * 2 - 1;
+      state.pointer.y = -((clientY + dy - rect.top) / rect.height) * 2 + 1;
+      state.raycaster.setFromCamera(state.pointer, state.camera);
+      const intersections = state.raycaster.intersectObjects(state.helperLayer.children, true);
+      hit = intersections.find((entry) => typeof entry.object.userData.transformHandle === "string");
+      if (hit) break;
+    }
     if (!hit) {
       return null;
     }
@@ -3254,10 +3325,38 @@ export function WorkplaneViewport({
       if (event.button !== 0 || event.ctrlKey || event.metaKey) {
         return;
       }
+      const touch = event.pointerType === "touch";
+      if (touch) {
+        const fingers = touchPointsRef.current;
+        // isPrimary means no other finger is on the screen at all, so anything remembered is stale.
+        if (event.isPrimary) {
+          fingers.clear();
+          touchLeadRef.current = null;
+        }
+        fingers.add(event.pointerId);
+        if (fingers.size > 1) {
+          // Two fingers pan and pinch the view. Whatever the first finger started carries on.
+          if (touchTapRef.current) touchTapRef.current.multi = true;
+          clearTouchHold();
+          return;
+        }
+        // The lead finger is the first one on this view, which need not be the first on the
+        // screen (a thumb can be resting on a panel).
+        touchLeadRef.current = event.pointerId;
+      }
+      // After the Pencil has been used, a finger only moves the view; a tap still picks a part.
+      const fingerMovesViewOnly = touch && pencilInUse();
       const sketchSession = sketchOnModelRef.current;
       if (sketchSession) {
+        if (fingerMovesViewOnly) return;
         event.preventDefault();
         event.stopPropagation();
+        if (touch) {
+          // A finger drawing on a part must not also turn the camera under it.
+          state.controls.enabled = false;
+          forgetOrbitPointer(state.controls, event.pointerId);
+          sketchTouchRef.current = event.pointerId;
+        }
         sketch3DPointerDown(
           { scene: state.scene, camera: state.camera, domElement: state.renderer.domElement, controls: state.controls },
           sketchSession,
@@ -3293,6 +3392,10 @@ export function WorkplaneViewport({
         if (toPlanePoint(event.clientX, event.clientY)) {
           onDropSurfacePickRef.current?.({ kind: "workplane" });
         }
+        return;
+      }
+      // A hand resting on the screen must not drag a point, a face or a picture once the Pencil is in use.
+      if (fingerMovesViewOnly && (smoothEditRef.current || pushPullActiveRef.current || (faceSnapActiveRef.current && textureGuideRef.current?.mode === "place"))) {
         return;
       }
       if (faceSnapActiveRef.current) {
@@ -3356,7 +3459,10 @@ export function WorkplaneViewport({
         }
         event.preventDefault();
         const wasSelected = smoothOverlay.selected.has(hit);
-        if (event.shiftKey || !wasSelected) smoothCallbacksRef.current.onSmoothPointPick?.(hit, event.shiftKey);
+        // On the iPad a finger has no Shift, so a tap on another point adds it to the ones picked.
+        // A tap on empty space still starts again.
+        const fingerAdds = !wasSelected && event.pointerType !== "mouse" && tabletLayoutActive();
+        if (event.shiftKey || !wasSelected) smoothCallbacksRef.current.onSmoothPointPick?.(hit, event.shiftKey || fingerAdds);
         if (event.shiftKey && wasSelected) return;
         const dot = new THREE.Vector3(smoothOverlay.points[hit * 3], smoothOverlay.points[hit * 3 + 1], smoothOverlay.points[hit * 3 + 2]);
         const facing = new THREE.Vector3();
@@ -3479,7 +3585,24 @@ export function WorkplaneViewport({
         return;
       }
 
-      const handle = pickTransformHandle(event.clientX, event.clientY);
+      if (fingerMovesViewOnly) {
+        // A finger may still drag a part that is already picked (and its handles): picking it
+        // first is what tells a deliberate move from a hand resting on the screen.
+        const fingerPick = pickShape(event.clientX, event.clientY);
+        if (!fingerPick || !selectedIdsRef.current.includes(fingerPick)) {
+          touchTapRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, at: performance.now(), multi: false, pick: fingerPick };
+          return;
+        }
+      }
+
+      // A fingertip or Pencil reaches a little around a small handle, but never past another part
+      // that is right under it, or that part could not be tapped.
+      const reach = touch ? 18 : event.pointerType === "pen" ? 8 : 0;
+      let handle = pickTransformHandle(event.clientX, event.clientY);
+      if (!handle && reach > 0) {
+        const under = pickShape(event.clientX, event.clientY);
+        if (!under || selectedIdsRef.current.includes(under)) handle = pickTransformHandle(event.clientX, event.clientY, reach);
+      }
       if (handle) {
         const shape = shapesRef.current.find((entry) => entry.id === handle.id);
         const frame = selectionFrameForShapes(shapesRef.current, selectedIdsRef.current);
@@ -3592,6 +3715,33 @@ export function WorkplaneViewport({
       const id = resolveClickSelection(event.clientX, event.clientY, additive, false);
       if (!id) {
         lastStackClickRef.current = null;
+        if (touch) {
+          // No box-select by finger: a finger on empty space turns the view instead.
+          touchTapRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, at: performance.now(), multi: false };
+          // Resting the finger first turns the drag into a box that adds parts to the selection.
+          const pointerId = event.pointerId;
+          const startX = event.clientX - rect.left;
+          const startY = event.clientY - rect.top;
+          startTouchHold(pointerId, event.clientX, event.clientY, () => {
+            const live = threeRef.current;
+            if (!live || touchLeadRef.current !== pointerId) return;
+            touchTapRef.current = null;
+            forgetOrbitPointer(live.controls, pointerId);
+            live.controls.enabled = false;
+            try {
+              host.setPointerCapture(pointerId);
+            } catch {
+              // The finger lifted as the hold landed.
+              live.controls.enabled = true;
+              return;
+            }
+            marqueeRef.current = { pointerId, startX, startY, currentX: startX, currentY: startY, additive: true, hasMoved: false };
+            // A small square under the finger shows the box is ready to be dragged out.
+            setMarqueeRect({ left: startX - 12, top: startY - 12, width: 24, height: 24 });
+            onInteractionActiveChange?.(true);
+          });
+          return;
+        }
         const startX = event.clientX - rect.left;
         const startY = event.clientY - rect.top;
         event.preventDefault();
@@ -3685,11 +3835,34 @@ export function WorkplaneViewport({
         primaryStartX: shape.x,
         primaryStartZ: shape.z,
         items,
+        // A pencil tip or a finger always slides a little on a tap; the part stays put until the
+        // pointer has clearly set off, so tapping to select never nudges it out of place.
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        // A mouse keeps moving the part from the first pixel, as it always has.
+        holdPx: event.pointerType === "pen" ? 10 : event.pointerType === "touch" ? 12 : 0,
+        released: false,
       };
       clearCutPreviewOverlays(state);
       state.needsRender = true;
       state.controls.enabled = false;
       onInteractionActiveChange?.(true);
+      const heldSelection = touch ? touchHoldSelection(selectedIdsSnapshot, id) : null;
+      if (heldSelection) {
+        // Resting the finger on a part adds it to the selection, or takes it out, and does not move it.
+        const pointerId = event.pointerId;
+        startTouchHold(pointerId, event.clientX, event.clientY, () => {
+          if (dragRef.current?.pointerId !== pointerId) return;
+          cancelActiveInteraction(heldSelection);
+          onSelectShape(heldSelection);
+          if (threeRef.current) forgetOrbitPointer(threeRef.current.controls, pointerId);
+          try {
+            if (host.hasPointerCapture(pointerId)) host.releasePointerCapture(pointerId);
+          } catch {
+            // Already released.
+          }
+        });
+      }
       } finally {
         if (heavyPick) {
           busyLabelRef.current = null;
@@ -3699,6 +3872,9 @@ export function WorkplaneViewport({
       }
     },
     [
+      cancelActiveInteraction,
+      clearTouchHold,
+      startTouchHold,
       modifierActive,
       onAlignAnchorChange,
       onInteractionActiveChange,
@@ -3772,6 +3948,10 @@ export function WorkplaneViewport({
 
   const handlePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      // Only the lead finger works tools; any other finger belongs to the camera.
+      if (event.pointerType === "touch" && event.pointerId !== touchLeadRef.current) return;
+      const hold = touchHoldRef.current;
+      if (hold && hold.pointerId === event.pointerId && !touchHoldStill(hold.x, hold.y, event.clientX, event.clientY)) clearTouchHold();
       const sketchSession = sketchOnModelRef.current;
       const sketchState = threeRef.current;
       if (sketchSession && sketchState) {
@@ -3869,7 +4049,8 @@ export function WorkplaneViewport({
         return;
       }
       if (rulerMoveModeRef.current) return;
-      if (!transformRef.current && !marqueeRef.current && !dragRef.current) {
+      // A finger has no hover: highlighting under it while it turns the view only flickers.
+      if (!transformRef.current && !marqueeRef.current && !dragRef.current && event.pointerType !== "touch") {
         scheduleShapeHover(event.clientX, event.clientY);
       } else if (shapeHoverIdRef.current && threeRef.current) {
         shapeHoverIdRef.current = null;
@@ -3906,6 +4087,11 @@ export function WorkplaneViewport({
       const drag = dragRef.current;
       if (!drag) {
         return;
+      }
+      if (!drag.released && drag.startClientX !== undefined && drag.startClientY !== undefined) {
+        const travelled = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY);
+        if (travelled < (drag.holdPx ?? 0)) return;
+        drag.released = true;
       }
 
       const point = toPlanePointAtY(event.clientX, event.clientY, drag.planeY);
@@ -4021,6 +4207,11 @@ export function WorkplaneViewport({
       textureDragRef.current = null;
       if (threeRef.current) threeRef.current.controls.enabled = true;
     }
+    // Only the view's own hold on the pointer that started the drag counts. The canvas letting go
+    // of a finger, or another finger lifting, must not cancel it.
+    if (event.target !== event.currentTarget) return;
+    const owner = transformRef.current?.pointerId ?? dragRef.current?.pointerId ?? marqueeRef.current?.pointerId;
+    if (owner !== undefined && owner !== event.pointerId) return;
     const marquee = marqueeRef.current;
     if (marquee) {
       let hostStillCapturing = false;
@@ -4044,6 +4235,27 @@ export function WorkplaneViewport({
 
   const finishDrag = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (touchHoldRef.current?.pointerId === event.pointerId) clearTouchHold();
+      if (event.pointerType === "touch") {
+        const known = touchPointsRef.current.delete(event.pointerId);
+        // Another finger only ever moved the view; lifting it must not end what the lead finger
+        // or the Pencil is doing.
+        if (!known || event.pointerId !== touchLeadRef.current) return;
+        touchLeadRef.current = null;
+        if (sketchTouchRef.current === event.pointerId) {
+          sketchTouchRef.current = null;
+          if (threeRef.current) threeRef.current.controls.enabled = true;
+        }
+        const tap = touchTapRef.current;
+        if (tap && tap.pointerId === event.pointerId) {
+          touchTapRef.current = null;
+          // A quick, still tap picks; a finger that rested or wandered was just holding the view.
+          const still = Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 10;
+          const quick = performance.now() - tap.at < 350;
+          if (event.type === "pointerup" && still && quick && !tap.multi) onSelectShape(tap.pick ?? null);
+          return;
+        }
+      }
       if (textureDragRef.current === event.pointerId) {
         textureDragRef.current = null;
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -4112,6 +4324,9 @@ export function WorkplaneViewport({
         return;
       }
       const state = threeRef.current;
+      // Only the pointer that started a resize, box or move can end it.
+      const owner = transformRef.current?.pointerId ?? marqueeRef.current?.pointerId ?? dragRef.current?.pointerId;
+      if (owner !== undefined && owner !== event.pointerId) return;
       const transform = transformRef.current;
       if (transform) {
         if (event.currentTarget.hasPointerCapture(transform.pointerId)) {
@@ -4323,15 +4538,41 @@ export function WorkplaneViewport({
       clearAssetPlacementPreview();
       endShapeAssetDrag();
     };
+    // A shape dragged out of the catalog with a finger or the Pencil (lib/shapeAssetDrag).
+    const overView = (x: number, y: number) => {
+      const host = hostRef.current;
+      if (!host) return false;
+      const rect = host.getBoundingClientRect();
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+      // Over a panel that floats on the view, such as the catalog itself, is not over the design.
+      const under = document.elementFromPoint(x, y);
+      return !under || host.contains(under);
+    };
+    const onFingerDrag = (event: Event) => {
+      const { phase, x, y } = (event as CustomEvent<FingerShapeDrag>).detail;
+      const asset = getShapeAssetDrag();
+      const inside = overView(x, y);
+      if (phase === "move") {
+        setAssetDragOver(inside);
+        if (inside) updateAssetPlacementPreview(x, y);
+        else clearAssetPlacementPreview();
+        return;
+      }
+      setAssetDragOver(false);
+      clearAssetPlacementPreview();
+      if (phase === "drop" && asset && inside && !rulerMoveModeRef.current) onAddShape(asset, dropSpotAt(x, y));
+    };
     window.addEventListener("dragstart", onDragStart);
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("dragend", onDragEnd);
+    window.addEventListener(FINGER_SHAPE_DRAG_EVENT, onFingerDrag);
     return () => {
       window.removeEventListener("dragstart", onDragStart);
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("dragend", onDragEnd);
+      window.removeEventListener(FINGER_SHAPE_DRAG_EVENT, onFingerDrag);
     };
-  }, [clearAssetPlacementPreview, updateAssetPlacementPreview]);
+  }, [clearAssetPlacementPreview, dropSpotAt, onAddShape, updateAssetPlacementPreview]);
 
   const resetView = useCallback(() => {
     const state = threeRef.current;
@@ -5097,7 +5338,11 @@ export function WorkplaneViewport({
             description={inspectorPanelOpen ? "Hide the shape settings panel." : "Show the shape settings panel for the selection."}
             aria-label={inspectorPanelOpen ? "Hide shape settings panel" : "Show shape settings panel"}
             aria-expanded={inspectorPanelOpen}
-            onClick={() => setInspectorPanelOpen((open) => !open)}
+            onClick={() => {
+              // On iPad, hiding the part panel hides the Shapes bar behind it too (SketchForgeEditor).
+              if (inspectorPanelOpen && tabletLayoutActive()) window.dispatchEvent(new Event("mintr:hide-side-panels"));
+              setInspectorPanelOpen((open) => !open);
+            }}
             onPointerDown={(event) => event.stopPropagation()}
           >
             {inspectorPanelOpen ? <ChevronRight size={18} strokeWidth={2.5} aria-hidden="true" /> : <ChevronLeft size={18} strokeWidth={2.5} aria-hidden="true" />}

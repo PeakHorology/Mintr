@@ -665,6 +665,16 @@ bool buildKernelSolid(const nlohmann::json& solid, TopoDS_Shape& out) {
     out = kernelPlaced(centerOnY(built, height), solid, height);
     return true;
   }
+  if (solid.contains("reshape") && solid["reshape"].is_object()) {
+    // A reshaped plain part, built from its outlines in its own frame, centred on its base
+    // like every other plain part.
+    TopoDS_Shape built;
+    std::string error;
+    const double height = solid.value("height", 0.0);
+    if (!buildReshapeLocal(solid["reshape"], height, built, error)) return false;
+    out = kernelPlaced(built, solid, height);
+    return true;
+  }
   TopoDS_Shape local;
   if (!buildPrimitiveLocal(solid, local)) return false;
   out = kernelPlaced(local, solid, solid.value("height", 0.0));

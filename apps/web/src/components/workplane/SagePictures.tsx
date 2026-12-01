@@ -1,5 +1,6 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SagePicture } from "@/lib/sageGuides";
+import { tabletLayoutActive } from "@/lib/tabletLayout";
 
 /** Mintr's selection brown. Click points only. */
 const POINT = "#655447";
@@ -60,10 +61,14 @@ function Morph({ from, d, at, dur, className = "" }: { from: string; d: string; 
 /**
  * Mouse pointer that walks `path` (tip positions) one leg per `moves` entry, clicking at each `presses` time.
  * Each leg is a wrapper that slides in from the previous tip, so legs compose without per-picture keyframes.
+ * On the iPad the arrow is a fingertip instead (styled in tablet.css). Pictures are only drawn after
+ * a search or a press and hold, never at first paint, so the layout can be read here.
  */
 function Pointer({ path, moves = [], presses = [] }: { path: Tip[]; moves?: Array<{ at: number; dur: number }>; presses?: number[] }) {
   const [x, y] = path[path.length - 1];
-  let body: ReactNode = <path className="sage-pointer" d={`M${x} ${y}v11.5l3-2.9 2.4 5 2.2-1-2.4-5h4.2z`} />;
+  let body: ReactNode = tabletLayoutActive()
+    ? <circle className="sage-finger" cx={x} cy={y} r={5} />
+    : <path className="sage-pointer" d={`M${x} ${y}v11.5l3-2.9 2.4 5 2.2-1-2.4-5h4.2z`} />;
   for (const press of presses) body = <g className="sage-press" style={timing(press)}>{body}</g>;
   for (let leg = moves.length - 1; leg >= 0; leg -= 1) {
     const [fromX, fromY] = path[leg];
@@ -1070,11 +1075,99 @@ const PICTURES: Record<SagePicture, () => ReactNode> = {
   nest: NestPicture,
 };
 
+const seconds = (value: string) => {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed * 1000 : 0;
+};
+
+/** CSS ease-in-out, close enough for a few hundred milliseconds. */
+const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+
+const NUMBER = /-?\d*\.?\d+(?:e-?\d+)?/gi;
+
+/**
+ * The moves, growths, reshapes and line weights start from values held in CSS variables. Chrome
+ * reads those inside keyframes, but the iPad's browser engine does not (and cannot animate a
+ * path's shape from CSS at all), so the pictures stood still there. These play them from script
+ * instead, which every browser runs the same way.
+ */
+function playPictureMotion(svg: SVGSVGElement): () => void {
+  if (typeof window === "undefined" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return () => undefined;
+  const animations: Animation[] = [];
+  const frames: number[] = [];
+  const timers: number[] = [];
+  const restores: Array<() => void> = [];
+  const take = (el: SVGElement) => {
+    el.style.animation = "none";
+    return { delay: seconds(el.style.getPropertyValue("--at")), duration: seconds(el.style.getPropertyValue("--dur")) };
+  };
+  const options = (delay: number, duration: number): KeyframeAnimationOptions => ({ delay, duration: Math.max(duration, 1), easing: "ease-in-out", fill: "both" });
+  if (typeof Element.prototype.animate === "function") {
+    svg.querySelectorAll<SVGElement>(".sage-move").forEach((el) => {
+      const from = el.style.getPropertyValue("--from").trim();
+      if (!from) return;
+      const { delay, duration } = take(el);
+      animations.push(el.animate([{ transform: from }, { transform: "none" }], options(delay, duration)));
+    });
+    svg.querySelectorAll<SVGElement>(".sage-grow").forEach((el) => {
+      const from = el.style.getPropertyValue("--grow-from").trim();
+      if (!from) return;
+      const { delay, duration } = take(el);
+      animations.push(el.animate([{ transform: from }, { transform: "none" }], options(delay, duration)));
+    });
+    svg.querySelectorAll<SVGElement>(".sage-weight").forEach((el) => {
+      const from = el.style.getPropertyValue("--w-from").trim();
+      const to = window.getComputedStyle(el).strokeWidth;
+      if (!from || !to) return;
+      const { delay, duration } = take(el);
+      animations.push(el.animate([{ strokeWidth: from }, { strokeWidth: to }], options(delay, duration)));
+    });
+  }
+  // A path's shape: step its numbers from the start shape to the end shape, frame by frame.
+  svg.querySelectorAll<SVGPathElement>(".sage-morph").forEach((el) => {
+    const raw = el.style.getPropertyValue("--d-from").match(/path\(\s*["'](.*)["']\s*\)/)?.[1];
+    const to = el.getAttribute("d");
+    if (!raw || !to) return;
+    const fromNumbers = raw.match(NUMBER)?.map(Number) ?? [];
+    const toNumbers = to.match(NUMBER)?.map(Number) ?? [];
+    if (fromNumbers.length !== toNumbers.length || fromNumbers.length === 0) return;
+    const { delay, duration } = take(el);
+    restores.push(() => el.setAttribute("d", to));
+    const shapeAt = (t: number) => {
+      let index = 0;
+      return to.replace(NUMBER, () => {
+        const value = fromNumbers[index] + (toNumbers[index] - fromNumbers[index]) * t;
+        index += 1;
+        return String(Math.round(value * 100) / 100);
+      });
+    };
+    el.setAttribute("d", shapeAt(0));
+    const start = performance.now() + delay;
+    const tick = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - start) / Math.max(duration, 1)));
+      el.setAttribute("d", t < 1 ? shapeAt(easeInOut(t)) : to);
+      if (t < 1) frames.push(window.requestAnimationFrame(tick));
+    };
+    timers.push(window.setTimeout(() => frames.push(window.requestAnimationFrame(tick)), 0));
+    // Always land on the finished shape, even if frames were held back (a hidden window).
+    timers.push(window.setTimeout(() => el.setAttribute("d", to), delay + duration + 50));
+  });
+  return () => {
+    animations.forEach((animation) => animation.cancel());
+    frames.forEach((frame) => window.cancelAnimationFrame(frame));
+    timers.forEach((timer) => window.clearTimeout(timer));
+    // Put each shape back as drawn, so playing again starts from the right place.
+    restores.forEach((restore) => restore());
+  };
+}
+
 /** The gesture diagram in a Sage card. Plays once each time the card opens. */
 export function SagePictureArt({ picture }: { picture: SagePicture }) {
   const Picture = PICTURES[picture];
+  const svgRef = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => (svgRef.current ? playPictureMotion(svgRef.current) : undefined), [picture]);
   return (
-    <svg className="sage-card-art" viewBox="0 0 72 56" aria-hidden="true">
+    <svg ref={svgRef} className="sage-card-art" viewBox="0 0 72 56" aria-hidden="true">
       <Picture />
     </svg>
   );

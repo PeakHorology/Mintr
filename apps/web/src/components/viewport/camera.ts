@@ -252,6 +252,46 @@ export function stopCameraCoast(controls: OrbitControls) {
   coast._panOffset?.set(0, 0, 0);
 }
 
+type OrbitPointerInternals = {
+  _pointers?: number[];
+  _pointerPositions?: Record<number, unknown>;
+  _onPointerMove?: EventListener;
+  _onPointerUp?: EventListener;
+  state?: number;
+};
+
+/**
+ * Makes the camera forget a finger (or every pointer, with no id). The camera tracks each press
+ * itself and only lets go on a lift it sees; a touch the system cancels, or one a tool or a
+ * palm took over, would otherwise stay "down" for good and turn every later finger into a pinch.
+ */
+export function forgetOrbitPointer(controls: OrbitControls, pointerId?: number) {
+  const orbit = controls as OrbitControls & OrbitPointerInternals;
+  const pointers = orbit._pointers;
+  if (!Array.isArray(pointers)) return;
+  const ids = pointerId === undefined ? [...pointers] : [pointerId];
+  let forgot = false;
+  for (const id of ids) {
+    const index = pointers.indexOf(id);
+    if (index < 0) continue;
+    pointers.splice(index, 1);
+    if (orbit._pointerPositions) delete orbit._pointerPositions[id];
+    forgot = true;
+    try {
+      controls.domElement?.releasePointerCapture(id);
+    } catch {
+      // Already released.
+    }
+  }
+  if (!forgot || pointers.length > 0) return;
+  const doc = controls.domElement?.ownerDocument;
+  if (doc && orbit._onPointerMove) doc.removeEventListener("pointermove", orbit._onPointerMove);
+  if (doc && orbit._onPointerUp) doc.removeEventListener("pointerup", orbit._onPointerUp);
+  // OrbitControls' "not moving" state.
+  orbit.state = -1;
+  controls.dispatchEvent({ type: "end" });
+}
+
 export function rememberCameraHoldPose(state: ThreeState) {
   state.cameraHoldPosition.copy(state.camera.position);
   state.cameraHoldTarget.copy(state.controls.target);

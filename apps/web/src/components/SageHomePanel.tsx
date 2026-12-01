@@ -8,6 +8,8 @@ import { formatHotkeyBinding, loadHotkeyBindings } from "@/lib/hotkeys";
 import type { SettingsSectionId } from "@/lib/settingGuides";
 import { sageHitById, sageShortcut, searchSageGuides, type SageArea, type SageSearchHit } from "@/lib/sageGuides";
 import { useSageEnabled } from "@/lib/sagePreference";
+import { useTouchText } from "@/lib/touchText";
+import { useTabletLayout } from "@/lib/useTabletLayout";
 
 const AREA_LABEL: Record<SageArea, string> = {
   sketch: "In a sketch",
@@ -38,6 +40,9 @@ export function SageHomePanel({
   const [picked, setPicked] = useState<SageSearchHit | null>(null);
   const [replay, setReplay] = useState(0);
   const enabled = useSageEnabled();
+  // Drawn on the dashboard at first paint, so the iPad wording waits for the hook.
+  const tablet = useTabletLayout();
+  const touchCopy = useTouchText();
 
   useEffect(() => {
     const hit = focusId ? sageHitById(focusId) : null;
@@ -85,10 +90,15 @@ export function SageHomePanel({
           </span>
           <div className="sage-home-intro-copy">
             <strong>Got a question about a tool? Sage is here to help.</strong>
-            <span>
-              Search here, or in a design click the Sage button
-              {sageKey !== "None" ? <> (or press <kbd>{sageKey}</kbd>)</> : null} and hover a tool. Click it again to hide Sage.
-            </span>
+            {tablet ? (
+              // The iPad has no Sage button: Sage is always on there.
+              <span>Search here, or in a design press and hold any tool to see what it does.</span>
+            ) : (
+              <span>
+                Search here, or in a design click the Sage button
+                {sageKey !== "None" ? <> (or press <kbd>{sageKey}</kbd>)</> : null} and hover a tool. Click it again to hide Sage.
+              </span>
+            )}
           </div>
           {search}
         </div>
@@ -139,11 +149,11 @@ export function SageHomePanel({
             <header>
               <strong>{answer.guide.title}</strong>
               <span className="sage-home-area">{whereOf(answer)}</span>
-              {shortcut ? <kbd>{shortcut}</kbd> : null}
+              {shortcut && !tablet ? <kbd>{shortcut}</kbd> : null}
             </header>
-            <p>{answer.guide.what}</p>
+            <p>{touchCopy(answer.guide.what)}</p>
             <ol>
-              {answer.guide.steps.map((step) => <li key={step}>{step}</li>)}
+              {answer.guide.steps.map((step) => touchCopy(step)).filter(Boolean).map((step) => <li key={step}>{step}</li>)}
             </ol>
             {inSettings && answer.section && onShowSetting ? (
               <button type="button" className="sage-home-show" onClick={() => onShowSetting(answer.section!, answer.id)}>

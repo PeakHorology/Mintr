@@ -7,6 +7,7 @@ import { displayStepFromMillimeters, displayToMillimeters, formatMeasurementNumb
 import type { CadModifierKind, CadModifierQuality, FilletProfile } from "@/lib/cadModifierTypes";
 import { CAD_MODIFIER_MAX_SHARP_ANGLE, edgeModifierSelectionStatus } from "@/lib/cadModifierRuntime";
 import type { WorkplaneWorkspaceSettings } from "@/types/sketchforge";
+import { useTouchText } from "@/lib/touchText";
 
 const MIN_EDGE_MODIFIER_AMOUNT = 0.001;
 const EDGE_MODIFIER_AMOUNT_STEP = 0.001;
@@ -206,6 +207,7 @@ export function EdgeModifierPanel({
   onCancel: () => void;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const touchCopy = useTouchText();
   const cove = kind === "fillet" && filletProfile === "cove";
   const title = editing
     ? (kind === "fillet" ? (cove ? "Edit concave fillet" : "Edit fillet") : "Edit chamfer")
@@ -231,7 +233,10 @@ export function EdgeModifierPanel({
         {prepared
           ? (editing
             ? "The previous edges and size are loaded. Adjust them, then Update."
-            : "Click highlighted model edges to toggle them. Hold Shift to add or remove a single edge.")
+            : touchCopy(
+              "Click highlighted model edges to toggle them. Hold Shift to add or remove a single edge.",
+              "Tap highlighted model edges to toggle them.",
+            ))
           : "Loading CAD edge data from the local worker."}
       </div>
 

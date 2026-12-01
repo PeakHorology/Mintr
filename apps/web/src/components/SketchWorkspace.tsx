@@ -1,5 +1,6 @@
 "use client";
 
+import { macSketchZoomFactor, mintrOnMac } from "@/lib/macShell";
 import { ChevronUp, Eye, EyeOff, Home, Link, Link2Off, Minus, Plus, Ruler, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { SnapGridControl } from "@/components/workplane/ShapeInspector";
@@ -8,6 +9,7 @@ import { InlineValueDialog } from "@/components/workplane/InlineValueDialog";
 import { SketchSnapGlyph } from "@/components/workplane/SketchSnapGlyph";
 import { PeakTipButton } from "@/components/workplane/ToolNameTooltip";
 import { sketchOffsetAt } from "@/lib/sketchDrawShapes";
+import { onPencilDown, pencilInUse, watchPencil } from "@/lib/pencilInput";
 import { defaultSketchPlane, isDefaultSketchPlane } from "@/lib/sketchPlane";
 import { faceReferenceBounds } from "@/lib/sketchFaceReference";
 import { closedProfilesFromLegacy, CONSTRAINT_LABELS, curveStandInOwner, parseLineEntry, pointAtLengthAngle, screenAngleDeg, shapeMovePointIds, sketchCenterSnapPoints, sketchCornerMarks, snapHeading, snapSketchPoint, wholeEraseTarget, type SketchConstraint, type SketchDefinitionStatus, type SketchDimension, type SketchEntity, type SketchSnapResult } from "@/lib/sketch";
@@ -1340,6 +1342,8 @@ export function SketchWorkspace({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    // Only the finger or Pencil that began a shape or drag can steer it.
+    if (pointerAction && event.pointerId !== pointerAction.pointerId && event.pointerType !== "mouse") return;
     const pendingDrag = pendingPointDragRef.current;
     if (pendingDrag && pendingDrag.pointerId === event.pointerId) {
       const moved = Math.hypot(event.clientX - pendingDrag.clientX, event.clientY - pendingDrag.clientY);
@@ -1518,7 +1522,206 @@ export function SketchWorkspace({
 
   const handleWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
     event.preventDefault();
-    setZoom((current) => clamp(current * (event.deltaY > 0 ? 0.88 : 1.14), 0.35, 6));
+    // On the Mac a trackpad sends a stream of small steps, so the zoom follows how far it scrolled.
+    const factor = mintrOnMac() ? macSketchZoomFactor(event.deltaY, event.ctrlKey) : event.deltaY > 0 ? 0.88 : 1.14;
+    setZoom((current) => clamp(current * factor, 0.35, 6));
+  };
+
+  /*
+   * Fingers on a tablet. One finger draws, like the mouse, until the Pencil is used; then the
+   * Pencil draws and one finger moves the sketch. Two fingers always move and pinch-zoom it.
+   * (A hand resting on the screen while the Pencil is down never gets here: see pencilInput.)
+   *
+   * Many tools act the moment they are pressed (a line point, an arc point, an erase). So a
+   * finger's press is held back for a moment: if a second finger joins, it was a pinch and nothing
+   * is drawn. If the finger moves, lifts, or stays put a little while, the press goes through.
+   */
+  const fingersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ distance: number; zoom: number; scale: number; anchor: { x: number; z: number } } | null>(null);
+  const heldPressRef = useRef<{ pointerId: number; target: Element; init: PointerEventInit; x: number; y: number; timer: number } | null>(null);
+  const replayedRef = useRef(new WeakSet<Event>());
+
+  const dropHeldPress = () => {
+    const held = heldPressRef.current;
+    if (held) window.clearTimeout(held.timer);
+    heldPressRef.current = null;
+  };
+
+  const releaseHeldPress = () => {
+    const held = heldPressRef.current;
+    if (!held) return;
+    dropHeldPress();
+    const target = held.target.isConnected ? held.target : svgRef.current;
+    if (!target) return;
+    const replay = new PointerEvent("pointerdown", held.init);
+    replayedRef.current.add(replay);
+    target.dispatchEvent(replay);
+  };
+
+  const fingerPair = () => {
+    const [a, b] = [...fingersRef.current.values()];
+    return { distance: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+
+  /** Starts a pinch from where the two fingers are now. */
+  const seedPinch = () => {
+    const svg = svgRef.current;
+    const matrix = svg?.getScreenCTM();
+    if (!svg || !matrix) return;
+    const { distance, mid } = fingerPair();
+    const point = svg.createSVGPoint();
+    point.x = mid.x;
+    point.y = mid.y;
+    const anchor = point.matrixTransform(matrix.inverse());
+    pinchRef.current = { distance, zoom: zoomRef.current, scale: Math.max(0.0001, Math.hypot(matrix.a, matrix.b)), anchor: { x: anchor.x, z: anchor.y } };
+  };
+
+  useEffect(() => {
+    watchPencil();
+    // The Pencil landed: a finger already down was the hand holding it, so undo what it began.
+    return onPencilDown(() => {
+      const fingers = fingersRef.current;
+      if (fingers.size === 0) return;
+      const ids = new Set(fingers.keys());
+      fingers.clear();
+      pinchRef.current = null;
+      dropHeldPress();
+      pendingPointDragRef.current = null;
+      eraseStrokeRef.current = null;
+      setErasePreview(null);
+      setPointerAction((current) => (current && ids.has(current.pointerId) ? null : current));
+    });
+  }, []);
+
+  const handleTouchDown = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.pointerType !== "touch" || replayedRef.current.has(event.nativeEvent)) return;
+    const fingers = fingersRef.current;
+    if (event.isPrimary) {
+      fingers.clear();
+      pinchRef.current = null;
+      dropHeldPress();
+    }
+    if (fingers.size >= 2) {
+      // A third finger plays no part.
+      event.stopPropagation();
+      return;
+    }
+    fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (fingers.size === 2) {
+      event.stopPropagation();
+      event.preventDefault();
+      // The second finger turns whatever the first one began into a pinch.
+      dropHeldPress();
+      pendingPointDragRef.current = null;
+      eraseStrokeRef.current = null;
+      setErasePreview(null);
+      setPointerAction(null);
+      seedPinch();
+      try {
+        svgRef.current?.setPointerCapture(event.pointerId);
+      } catch {
+        // A finger that is already gone cannot be captured.
+      }
+      return;
+    }
+    if (pencilInUse()) {
+      beginPan(event);
+      return;
+    }
+    // Hold the press back until it is clearly not the start of a pinch.
+    event.stopPropagation();
+    event.preventDefault();
+    const native = event.nativeEvent;
+    heldPressRef.current = {
+      pointerId: event.pointerId,
+      target: event.target as Element,
+      x: event.clientX,
+      y: event.clientY,
+      init: {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId: native.pointerId,
+        pointerType: native.pointerType,
+        isPrimary: native.isPrimary,
+        clientX: native.clientX,
+        clientY: native.clientY,
+        screenX: native.screenX,
+        screenY: native.screenY,
+        button: native.button,
+        buttons: native.buttons,
+        width: native.width,
+        height: native.height,
+        pressure: native.pressure,
+        shiftKey: native.shiftKey,
+        altKey: native.altKey,
+        ctrlKey: native.ctrlKey,
+        metaKey: native.metaKey,
+      },
+      timer: window.setTimeout(releaseHeldPress, 120),
+    };
+  };
+
+  const handleTouchMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.pointerType !== "touch") return;
+    const fingers = fingersRef.current;
+    if (!fingers.has(event.pointerId)) {
+      event.stopPropagation();
+      return;
+    }
+    fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const held = heldPressRef.current;
+    if (held && held.pointerId === event.pointerId) {
+      // A finger that sets off draws; until then, small wobbles wait with the press.
+      if (Math.hypot(event.clientX - held.x, event.clientY - held.y) >= 6) releaseHeldPress();
+      else event.stopPropagation();
+      return;
+    }
+    const pinch = pinchRef.current;
+    if (!pinch || fingers.size < 2) return;
+    event.stopPropagation();
+    const svg = svgRef.current;
+    if (!svg) return;
+    const { distance, mid } = fingerPair();
+    const nextZoom = clamp(pinch.zoom * (distance / pinch.distance), 0.35, 6);
+    // The spot that was under the fingers stays under them while they move and spread.
+    const scale = pinch.scale * (nextZoom / pinch.zoom);
+    const bounds = svg.getBoundingClientRect();
+    const centerX = bounds.left + bounds.width / 2;
+    const centerY = bounds.top + bounds.height / 2;
+    const panLimitX = Math.max(workspace.width, printerBed.width);
+    const panLimitZ = Math.max(workspace.depth, printerBed.depth);
+    const nextPan = {
+      x: clamp(pinch.anchor.x - (mid.x - centerX) / scale, -panLimitX, panLimitX),
+      z: clamp(pinch.anchor.z - (mid.y - centerY) / scale, -panLimitZ, panLimitZ),
+    };
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  };
+
+  const handleTouchUp = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.pointerType !== "touch") return;
+    const fingers = fingersRef.current;
+    if (!fingers.delete(event.pointerId)) {
+      event.stopPropagation();
+      return;
+    }
+    const held = heldPressRef.current;
+    if (held && held.pointerId === event.pointerId) {
+      // A quick tap: the press goes through first, then this lift.
+      if (event.type === "pointerup") releaseHeldPress();
+      else {
+        dropHeldPress();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (pinchRef.current) {
+      event.stopPropagation();
+      if (fingers.size < 2) pinchRef.current = null;
+    }
   };
 
   const beginEntityDrag = (event: ReactPointerEvent<SVGElement>, action: PointerAction) => {
@@ -1783,6 +1986,10 @@ export function SketchWorkspace({
           className={`sketch-plate tool-${tool}${eraseWhole ? " erase-whole" : ""} ${pointerAction?.kind === "pan" ? "panning" : ""}`}
           viewBox={`${pan.x - viewWidth / 2} ${pan.z - viewDepth / 2} ${viewWidth} ${viewDepth}`}
           preserveAspectRatio="xMidYMid meet"
+          onPointerDownCapture={handleTouchDown}
+          onPointerMoveCapture={handleTouchMove}
+          onPointerUpCapture={handleTouchUp}
+          onPointerCancelCapture={handleTouchUp}
           onPointerDown={handlePlanePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishPointerAction}
@@ -2919,6 +3126,7 @@ function SketchImagePosition({
       <span>{label}</span>
       <input
         type="number"
+        inputMode="decimal"
         step={accuracy === 1 ? 0.1 : 0.01}
         value={draft}
         onChange={(event) => setDraft(event.currentTarget.value)}
@@ -2964,6 +3172,7 @@ function SketchImageRange({
         <input
           className="sketch-image-number-input"
           type="number"
+          inputMode="decimal"
           min={min}
           max={max}
           step={accuracy === 1 ? 0.1 : 0.01}

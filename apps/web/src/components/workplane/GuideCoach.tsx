@@ -1,10 +1,12 @@
 "use client";
 
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useCoachClearance } from "@/lib/coachClearance";
 import { LaserIcon, Printer3dIcon } from "@/components/icons";
 import { GuideAuthorBadge } from "@/components/GuideAuthorBadge";
 import type { GuideAuthorColor, GuidePrompt } from "@/lib/mintrGuide";
+import { useTouchText } from "@/lib/touchText";
 
 export function GuideCoach({
   prompt,
@@ -25,9 +27,12 @@ export function GuideCoach({
   onDismiss: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const touchCopy = useTouchText();
+  const cardRef = useRef<HTMLElement>(null);
+  useCoachClearance(cardRef);
   const checklist = prompt.checklist ?? [];
   return (
-    <aside className="intro-coach" aria-live="polite" aria-label="Tutorial">
+    <aside ref={cardRef} className="intro-coach" aria-live="polite" aria-label="Tutorial">
       <header>
         <strong>{prompt.complete ? "Done" : `Step ${prompt.step} of ${prompt.total}`}</strong>
         <button type="button" aria-label="Close tutorial" onClick={onDismiss}>
@@ -41,14 +46,14 @@ export function GuideCoach({
       ) : null}
       {prompt.heading && !prompt.complete ? <p className="intro-coach-heading">{prompt.heading}</p> : null}
       <p className="intro-coach-title">{prompt.title}</p>
-      <p>{prompt.body}</p>
+      <p>{touchCopy(prompt.body)}</p>
       {prompt.switchTo && !prompt.complete && onSwitchKind ? (
         <button type="button" className="guide-switch-kind" data-lesson-target="designKind" onClick={() => onSwitchKind(prompt.switchTo!)}>
           {prompt.switchTo === "laser" ? <LaserIcon size={16} /> : <Printer3dIcon size={16} />}
           <span>Switch to {prompt.switchTo === "laser" ? "Laser cut" : "3D print"}</span>
         </button>
       ) : null}
-      {prompt.tip && !prompt.complete ? <p className="guide-tip">Tip: {prompt.tip}</p> : null}
+      {prompt.tip && !prompt.complete && touchCopy(prompt.tip) ? <p className="guide-tip">Tip: {touchCopy(prompt.tip)}</p> : null}
       {checklist.length > 1 ? (
         <>
           <button type="button" className="intro-coach-toggle" aria-expanded={showAll} onClick={() => setShowAll((open) => !open)}>

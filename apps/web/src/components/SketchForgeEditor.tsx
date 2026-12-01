@@ -67,6 +67,7 @@ import { PlacementRulerPanel } from "./workplane/PlacementRulerPanel";
 import { ExportSuccessOverlay, type ExportSuccessPayload } from "./workplane/ExportSuccessOverlay";
 import { InlineValueDialog } from "./workplane/InlineValueDialog";
 import { ActiveToolChip } from "./workplane/ActiveToolChip";
+import { useTouchText } from "@/lib/touchText";
 import {
   canonicalizeShape,
   cleanNearZero,
@@ -117,7 +118,7 @@ import {
   withCsgMeta,
 } from "@/lib/csgTree";
 import type { CsgOp, PartFeature } from "@/types/sketchforge";
-import { bakeCadMetadataForShapeTransform, cadModifierPrimitiveForAnalyticBox, cadModifierPrimitiveForAnalyticCone, cadModifierPrimitiveForAnalyticCylinder, cadModifierPrimitiveForAnalyticPolygon, cadModifierPrimitiveForBakedShape, cadModifierPrimitiveForExactKind, exactModifierBrep } from "@/lib/cadBakeMetadata";
+import { bakeCadMetadataForShapeTransform, cadBrepTransformForShape, cadModifierPrimitiveForAnalyticBox, cadModifierPrimitiveForAnalyticCone, cadModifierPrimitiveForAnalyticCylinder, cadModifierPrimitiveForAnalyticPolygon, cadModifierPrimitiveForBakedShape, cadModifierPrimitiveForExactKind, exactModifierBrep } from "@/lib/cadBakeMetadata";
 import { hasOneToOneCadComponentMapping } from "@/lib/cadModifierGroups";
 import {
   CAD_MODIFIER_MAX_SHARP_ANGLE,
@@ -421,12 +422,19 @@ import {
 } from "@/lib/shapeRepeat";
 import { DEFAULT_VIEW_NUDGE_AXES, viewNudgeDelta, type ViewNudgeAxes } from "@/lib/viewNudge";
 import { downloadBlobFile, downloadTextFile, DOWNLOAD_FOLDER_STORAGE_KEY, type DownloadResult } from "@/lib/downloadFile";
+import { canPickFilesOnIpad, pickFilesOnIpad } from "@/lib/ipadFiles";
+import { macShortcutText } from "@/lib/macShell";
+import { useTabletLayout } from "@/lib/useTabletLayout";
+import { insideIpadApp } from "@/lib/tabletLayout";
+import { useInsideApp } from "@/lib/useInsideApp";
 import { launchInstalledSlicer } from "@/lib/slicerHandoff";
 import { useSlicerChoice } from "@/components/workplane/useSlicerChoice";
 import { projectExportFileName } from "@/lib/exportNames";
 import { makeShapeFromAsset, sceneShape, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { gridfinityBuildPending, gridfinityFootprint, gridfinityShapeKey, gridfinitySplitForBed, isGridfinityKind } from "@/lib/gridfinity";
 import { applyGridfinityKernelMesh, buildGridfinityShape, createGridfinityShape } from "@/lib/gridfinityShape";
+import { buildReshapeBrep, reshapeBrepFrame, reshapeBrepIsCurrent, reshapeBuildKey, reshapeBuildPending } from "@/lib/reshapeSolid";
+import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import { applyLoftKernelMesh, buildLoftShape, canLoftShape, createSketchLoft, loftBuildPending, loftShapeKey, loftSources } from "@/lib/loftShape";
 import { normalizePrinterBed } from "@/lib/printerBed";
 import { BlueprintExportModal } from "@/components/workplane/BlueprintExportModal";
@@ -785,8 +793,20 @@ type ModifierPartInput = {
   primitive?: CadModifierPrimitivePart;
 };
 
+/** A reshaped part (lib/shapeReshape.ts) is not the plain kind its settings name. */
+function shapeIsReshaped(shape: WorkplaneShape) {
+  return shapeIsPlainUpright(shape) && reshapeFor(shape) !== null;
+}
+
 /** Prefer the exact solid. The display mesh is only the fallback when no solid was stored. */
 function modifierPartInput(shape: WorkplaneShape): ModifierPartInput {
+  if (shapeIsReshaped(shape)) {
+    // The engine's exact body, built centred on the part's base, moved to where the part is.
+    if (reshapeBrepIsCurrent(shape) && shape.reshapeBrep) {
+      return { shape, brep: shape.reshapeBrep, brepTransform: cadBrepTransformForShape({ ...shape, cadBrepFrame: reshapeBrepFrame(shape) }) };
+    }
+    return { shape, mesh: meshForShape(shape) };
+  }
   const primitive = cadModifierPrimitiveForShape(shape);
   if (primitive) return { shape, primitive };
   const exact = exactModifierBrep(shape);
@@ -865,6 +885,7 @@ function shapeHasTransformToBake(shape: WorkplaneShape) {
 }
 
 function cadModifierPrimitiveForShape(shape: WorkplaneShape): CadModifierPrimitivePart | null {
+  if (shapeIsReshaped(shape)) return null;
   return cadModifierPrimitiveForBakedShape(shape)
     ?? cadModifierPrimitiveForAnalyticCylinder(shape)
     ?? cadModifierPrimitiveForAnalyticCone(shape)
@@ -1553,6 +1574,8 @@ export function SketchForgeEditor({
   const [mirrorPreviewAxis, setMirrorPreviewAxis] = useState<MirrorSide | null>(null);
   const [activeMode, setActiveMode] = useState("3D Design");
   const [notice, setNoticeState] = useState("Ready");
+  // Messages say "click" and "Esc"; on the iPad they read "tap" and drop key-only hints (lib/touchText).
+  const touchCopy = useTouchText();
   const openingNoticeRef = useRef(openingNotice ?? null);
   const [noticeVisible, setNoticeVisible] = useState(false);
   const [noticeSeq, setNoticeSeq] = useState(0);
@@ -1611,9 +1634,22 @@ export function SketchForgeEditor({
   const rotationEditApiRef = useRef<{ dismiss: () => void } | null>(null);
   const [projectInteractionActive, setProjectInteractionActive] = useState(false);
   const [toolbarMode, setToolbarMode] = useState<ToolbarMode>("geometry");
+  const tablet = useTabletLayout();
   const [shapeRailPinned, setShapeRailPinned] = useState(false);
+  const [shapeRailHidden, setShapeRailHidden] = useState(false);
   /** The rail shows the Parts tree instead of the shape catalog; it then stays open while something is selected. */
   const [partsTreeOpen, setPartsTreeOpen] = useState(false);
+  // On iPad the part panel and the Shapes bar share one edge tab: hiding the part panel
+  // hides the Shapes bar (or the Parts tree) too, so the tab never just swaps one for the other.
+  useEffect(() => {
+    if (!tablet) return;
+    const hideBoth = () => {
+      setShapeRailPinned(false);
+      setPartsTreeOpen(false);
+    };
+    window.addEventListener("mintr:hide-side-panels", hideBoth);
+    return () => window.removeEventListener("mintr:hide-side-panels", hideBoth);
+  }, [tablet]);
   const [sketchActive, setSketchActive] = useState(false);
   const beginBlankSketchRef = useRef<() => void>(() => {});
   const beginSketchFacePickRef = useRef<() => void>(() => {});
@@ -3291,6 +3327,12 @@ export function SketchForgeEditor({
     let changed = false;
     const next = current.map((shape) => {
       const result = built.get(shape.id);
+      if (result?.reshapeBuilt && result.reshapeBrep) {
+        // A reshaped part's exact body: only the stored body changes, the part stays as it is.
+        if (reshapeBuildKey(shape) !== result.reshapeBuilt) return shape;
+        changed = true;
+        return { ...shape, reshapeBrep: result.reshapeBrep, reshapeBuilt: result.reshapeBuilt };
+      }
       if (result && shape.kind === "loft" && result.loftBuilt && loftShapeKey(shape) === result.loftBuilt) {
         changed = true;
         // The loft keeps its pose; the body, its size and its exact source come from the build.
@@ -3415,6 +3457,64 @@ export function SketchForgeEditor({
       window.clearTimeout(timer);
     };
   }, [applyGridfinityBuilds, gridfinityBuildTick, projectInteractionActive, shapes]);
+
+  // A reshaped part's exact body comes from the Mintr engine after the change. The part already
+  // shows (and prints) its bent mesh; the body makes fillets and STEP exact. No undo step.
+  const reshapeBuildCacheRef = useRef(new Map<string, string>());
+  const reshapeFailedKeysRef = useRef(new Set<string>());
+  const reshapeBuildingRef = useRef<string | null>(null);
+  const [reshapeBuildTick, setReshapeBuildTick] = useState(0);
+  useEffect(() => {
+    if (projectInteractionActive) return;
+    const pending = shapes.filter((shape) => reshapeBuildPending(shape));
+    if (pending.length === 0) return;
+    const cached = new Map<string, WorkplaneShape>();
+    const toBuild: WorkplaneShape[] = [];
+    pending.forEach((shape) => {
+      const key = reshapeBuildKey(shape);
+      if (!key || reshapeFailedKeysRef.current.has(key)) return;
+      const hit = reshapeBuildCacheRef.current.get(key);
+      if (hit) cached.set(shape.id, { ...shape, reshapeBrep: hit, reshapeBuilt: key });
+      else toBuild.push(shape);
+    });
+    if (cached.size > 0) {
+      applyGridfinityBuilds(cached);
+      return;
+    }
+    const target = toBuild[0];
+    const key = target ? reshapeBuildKey(target) : null;
+    if (!target || !key || reshapeBuildingRef.current === key) return;
+    let cancelled = false;
+    // A slider dragged across many values builds once, for where it stops.
+    const timer = window.setTimeout(() => {
+      reshapeBuildingRef.current = key;
+      void buildReshapeBrep(target)
+        .then((built) => {
+          if (built?.key === key) {
+            const cache = reshapeBuildCacheRef.current;
+            cache.set(key, built.cadBrep);
+            while (cache.size > 24) cache.delete(cache.keys().next().value as string);
+            if (!cancelled) applyGridfinityBuilds(new Map([[target.id, { ...target, reshapeBrep: built.cadBrep, reshapeBuilt: key }]]));
+          } else {
+            // No Mintr engine here: the bent mesh stays the body, quietly.
+            reshapeFailedKeysRef.current.add(key);
+          }
+        })
+        .catch((error: unknown) => {
+          reshapeFailedKeysRef.current.add(key);
+          if (cancelled) return;
+          setNotice(`${error instanceof Error && error.message ? error.message : "This shape could not be made exactly"}. It still prints as it looks.`);
+        })
+        .finally(() => {
+          if (reshapeBuildingRef.current === key) reshapeBuildingRef.current = null;
+          setReshapeBuildTick((tick) => tick + 1);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [applyGridfinityBuilds, reshapeBuildTick, projectInteractionActive, shapes]);
 
   const importedBrepBakeInFlightRef = useRef(false);
   const importedBrepBakePromiseRef = useRef<Promise<void> | null>(null);
@@ -5824,7 +5924,7 @@ export function SketchForgeEditor({
         if (result.consumed) {
           const remaining = shapesRef.current.filter((shape) => shape.id !== host.id && shape.id !== existing?.id);
           commitFinishedSketch(remaining, null, "Sketch cut used up the part");
-          setNotice("The cut covered the whole part, so nothing is left. Press Ctrl+Z to undo.");
+          setNotice(macShortcutText("The cut covered the whole part, so nothing is left. Press Ctrl+Z to undo."));
           return;
         }
         setNotice(
@@ -6479,7 +6579,7 @@ export function SketchForgeEditor({
               null,
               "Hole used up the part",
             );
-            setNotice("The hole covered the whole part, so nothing is left. Press Ctrl+Z to undo.");
+            setNotice(macShortcutText("The hole covered the whole part, so nothing is left. Press Ctrl+Z to undo."));
             return;
           }
           commitShapes(
@@ -9772,7 +9872,7 @@ export function SketchForgeEditor({
               null,
               "Hole used up the part",
             );
-            setNotice("The hole covered the whole part, so nothing is left. Press Ctrl+Z to undo.");
+            setNotice(macShortcutText("The hole covered the whole part, so nothing is left. Press Ctrl+Z to undo."));
             return;
           }
           setNotice(result.failureNotice);
@@ -10050,7 +10150,7 @@ export function SketchForgeEditor({
       if (result.consumed) {
         const selected = new Set(selectedIds);
         commitShapes(shapesRef.current.filter((shape) => !selected.has(shape.id)), null, "Grouped: hole used up the solid");
-        setNotice("The hole covered the whole solid, so nothing is left. Press Ctrl+Z to undo.");
+        setNotice(macShortcutText("The hole covered the whole solid, so nothing is left. Press Ctrl+Z to undo."));
         return;
       }
       setNotice(result.failureNotice);
@@ -11397,7 +11497,8 @@ export function SketchForgeEditor({
     if (typeof window === "undefined") {
       return;
     }
-    if (!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)) {
+    // The iPad and Mac app also runs at "localhost", but has no model bridge to talk to.
+    if (!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname) || insideIpadApp()) {
       return;
     }
 
@@ -12738,6 +12839,16 @@ export function SketchForgeEditor({
     [selectFile],
   );
 
+  // iPad app: a file that could not reach the share sheet says so instead of vanishing.
+  useEffect(() => {
+    const onShareError = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      setNotice(`Could not save the file${detail ? `: ${detail}` : "."}`);
+    };
+    window.addEventListener("mintr:ipad-file-error", onShareError);
+    return () => window.removeEventListener("mintr:ipad-file-error", onShareError);
+  }, []);
+
   const selectShape = useCallback((id: string | string[] | null, mode: "replace" | "toggle" = "replace") => {
     const resolveId = (pickId: string) => {
       if (circularPattern) {
@@ -13849,7 +13960,7 @@ export function SketchForgeEditor({
         <>
           <div className="sketch-revolve-prompt-copy">
             <strong>Sweep: choose the outline</strong>
-            <span>Click the closed shape you want to carry.</span>
+            <span>{touchCopy("Click the closed shape you want to carry.")}</span>
           </div>
           <div className="sketch-revolve-prompt-actions">
             <button type="button" className="cancel" onClick={() => setSweepPrompt(null)}>Cancel</button>
@@ -13860,7 +13971,7 @@ export function SketchForgeEditor({
         <>
           <div className="sketch-revolve-prompt-copy">
             <strong>Sweep: choose the path</strong>
-            <span>Click the line the outline should follow.</span>
+            <span>{touchCopy("Click the line the outline should follow.")}</span>
           </div>
           <div className="sketch-revolve-prompt-actions">
             <button type="button" onClick={() => setSweepPrompt({ phase: "pick-outline" })}>Pick the outline again</button>
@@ -14183,6 +14294,7 @@ export function SketchForgeEditor({
         leftTools={
           toolbarMode === "sketch" && sketchActive ? (
             <EditorModeStrip
+              part={tablet ? "clipboard" : "all"}
               canUndo
               canRedo={sketchHistoryIndex < sketchHistory.length - 1 || Boolean(sketchCancelRedo) || sketchParkRef.current.has(historyIndex + 1)}
               canCopy={Boolean(sketchSelection)}
@@ -14193,18 +14305,45 @@ export function SketchForgeEditor({
               onPaste={pasteSelectedSketch}
             />
           ) : toolbarMode === "sketch" ? (
+            tablet ? null : (
+              <EditorModeStrip
+                canUndo={historyIndex > 0 || Boolean(sketchCancelUndo)}
+                canRedo={historyIndex < history.length - 1 || Boolean(sketchCancelRedo) || sketchParkRef.current.has(historyIndex + 1)}
+                onUndo={undo}
+                onRedo={redo}
+              />
+            )
+          ) : toolbarMode === "geometry" ? (
+            // On iPad every tool sits in one bottom dock: two rows upright, one long row sideways.
+            // History is beside Settings on iPad.
+            <EditorViewportToolbar cluster={tablet ? "dock" : "edit"} {...geometryToolbarProps} />
+          ) : null
+        }
+        historyTools={
+          !tablet ? null
+          : toolbarMode === "sketch" && sketchActive ? (
             <EditorModeStrip
+              part="history"
+              canUndo
+              canRedo={sketchHistoryIndex < sketchHistory.length - 1 || Boolean(sketchCancelRedo) || sketchParkRef.current.has(historyIndex + 1)}
+              onUndo={undo}
+              onRedo={redo}
+            />
+          ) : toolbarMode === "sketch" ? (
+            <EditorModeStrip
+              part="history"
               canUndo={historyIndex > 0 || Boolean(sketchCancelUndo)}
               canRedo={historyIndex < history.length - 1 || Boolean(sketchCancelRedo) || sketchParkRef.current.has(historyIndex + 1)}
               onUndo={undo}
               onRedo={redo}
             />
-          ) : toolbarMode === "geometry" ? (
-            <EditorViewportToolbar cluster="edit" {...geometryToolbarProps} />
-          ) : null
+          ) : (
+            <EditorViewportToolbar cluster="history" {...geometryToolbarProps} />
+          )
         }
         rightTools={
-          toolbarMode === "geometry" ? (
+          toolbarMode === "geometry" && tablet ? null
+          : toolbarMode === "geometry" ? (
             <EditorViewportToolbar cluster="modify" {...geometryToolbarProps} />
           ) : sketchActive ? (
             <SketchFinishToolbar
@@ -14348,7 +14487,7 @@ export function SketchForgeEditor({
           <div className="sketch-revolve-prompt sketch-face-prompt phase-confirm" role="status">
             <div className="sketch-revolve-prompt-copy">
               <strong>Where do you want to sketch?</strong>
-              <span>Click a face of a part, or anywhere on the workplane.</span>
+              <span>{touchCopy("Click a face of a part, or anywhere on the workplane.")}</span>
             </div>
             <div className="sketch-revolve-prompt-actions">
               <button type="button" className="cancel" onClick={cancelSketchFacePick}>Cancel</button>
@@ -14449,7 +14588,7 @@ export function SketchForgeEditor({
               <div className="sketch-revolve-prompt phase-pick" role="dialog" aria-live="polite" aria-label="Revolve axis">
                 <div className="sketch-revolve-prompt-copy">
                   <strong>Revolve around a line</strong>
-                  <span>Click a straight line. The sketch revolves around it.</span>
+                  <span>{touchCopy("Click a straight line. The sketch revolves around it.")}</span>
                 </div>
                 <div className="sketch-revolve-prompt-actions">
                   <button type="button" className="cancel" onClick={() => setRevolvePrompt(null)}>Cancel</button>
@@ -15316,13 +15455,20 @@ export function SketchForgeEditor({
             <ShapeSidebar
               shapes={historyBrowse !== null && historyBrowse !== historyIndex ? viewportShapes : shapes}
               selectedIds={historyBrowse !== null && historyBrowse !== historyIndex ? (history[historyBrowse]?.selectedIds ?? []) : selectedIds}
-              collapsed={hasSelection && !shapeRailPinned && !partsTreeOpen}
-              onExpand={() => setShapeRailPinned(true)}
-              onCollapse={hasSelection ? () => {
-                setShapeRailPinned(false);
+              collapsed={!partsTreeOpen && (shapeRailHidden || (hasSelection && !shapeRailPinned))}
+              onExpand={() => {
+                setShapeRailHidden(false);
+                setShapeRailPinned(true);
+              }}
+              onCollapse={() => {
+                // With a part selected the rail makes room for its settings and comes back once
+                // nothing is selected. Hidden with nothing selected, it stays hidden until shown,
+                // so a tablet can give the whole screen to the design.
+                if (hasSelection) setShapeRailPinned(false);
+                else setShapeRailHidden(true);
                 // The Parts tab keeps the rail open; closing the rail goes back to the shapes.
                 setPartsTreeOpen(false);
-              } : undefined}
+              }}
               laserDesign={laserDesignOpen}
               treeOpen={partsTreeOpen}
               onTreeOpenChange={setPartsTreeOpen}
@@ -15423,6 +15569,7 @@ export function SketchForgeEditor({
                 <label className="sketch-extrude-height-field">
                   <input
                     type="number"
+                    inputMode="decimal"
                     min={0.5}
                     max={SKETCH_EXTRUDE_MAX_MM}
                     step={0.5}
@@ -15515,7 +15662,16 @@ export function SketchForgeEditor({
           blueprintExporting={blueprintExporting}
           stepExporting={stepExporting}
           onImportFiles={selectFiles}
-          onPickFile={() => fileInputRef.current?.click()}
+          onPickFile={() => {
+            // The iPad app opens its own file picker; everywhere else, the browser's.
+            if (!canPickFilesOnIpad()) {
+              fileInputRef.current?.click();
+              return;
+            }
+            void pickFilesOnIpad()
+              .then((files) => { if (files?.length) selectFiles(files); })
+              .catch((error) => setNotice(error instanceof Error ? error.message : "Could not open that file."));
+          }}
           importAsHole={importAsHole}
           onImportAsHoleChange={setImportAsHole}
           stlSeatFileName={stlSeatPrompt?.name ?? null}
@@ -15716,7 +15872,7 @@ export function SketchForgeEditor({
         role="status"
         aria-live="polite"
       >
-        <span className="editor-toast-message">{notice}</span>
+        <span className="editor-toast-message">{touchCopy(notice)}</span>
         {noticeVisible ? (
           <button
             className="editor-toast-dismiss"
@@ -15867,6 +16023,9 @@ function TopActionPanel({
     crystal: string | null;
   } | null;
 }) {
+  // The iPad and Mac app can't open a slicer, so Export there is just the downloads.
+  const slicersHere = !useInsideApp();
+  const touchCopy = useTouchText();
   const title =
     panel === "tips"
       ? "Tips"
@@ -15942,8 +16101,8 @@ function TopActionPanel({
             }}
           >
             <ToolbarImportIcon />
-            <strong>Drop STL, STEP, SVG, or 3MF files</strong>
-            <span>or click to choose from your computer</span>
+            <strong>{touchCopy("Drop STL, STEP, SVG, or 3MF files", "Bring in STL, STEP, SVG, or 3MF files")}</strong>
+            <span>{touchCopy("or click to choose from your computer", "or tap to choose a file")}</span>
           </button>
           <label className="import-as-hole">
             <input
@@ -16033,11 +16192,15 @@ function TopActionPanel({
         <div className="top-action-body export-panel-body">
           <p>{shapeCount} {scopeLabel} solid shape{shapeCount === 1 ? "" : "s"} ready to print.</p>
           <TextureExportNote shapes={exportShapes} />
-          <button className="export-primary" type="button" onClick={onOpenSlicer} disabled={slicerBusy}>
-            <ToolbarExportIcon />
-            {slicerBusy ? "Opening…" : slicerLabel}
-          </button>
-          <p className="export-step-note">{slicerCaption}</p>
+          {slicersHere ? (
+            <>
+              <button className="export-primary" type="button" onClick={onOpenSlicer} disabled={slicerBusy}>
+                <ToolbarExportIcon />
+                {slicerBusy ? "Opening…" : slicerLabel}
+              </button>
+              <p className="export-step-note">{slicerCaption}</p>
+            </>
+          ) : null}
           <div className="export-mesh-actions export-mesh-actions--pair">
             <button type="button" onClick={() => onExport("3mf")}>
               <Download size={18} />
@@ -16063,11 +16226,13 @@ function TopActionPanel({
                 {blueprintExporting ? "Building blueprint…" : "Download blueprint"}
               </button>
             ) : null}
-            <button type="button" onClick={onToggleSlicerList} aria-expanded={slicerListOpen}>
-              {slicerListOpen ? "Hide slicers" : "Change slicer"}
-            </button>
+            {slicersHere ? (
+              <button type="button" onClick={onToggleSlicerList} aria-expanded={slicerListOpen}>
+                {slicerListOpen ? "Hide slicers" : "Change slicer"}
+              </button>
+            ) : null}
           </div>
-          {slicerListOpen ? (
+          {slicersHere && slicerListOpen ? (
             <div className="export-slicer-list" role="listbox" aria-label="Slicer">
               {slicerOptions.map((option) => (
                 <button
@@ -16113,7 +16278,7 @@ function TopActionPanel({
           <p><strong>CAD path (30 seconds)</strong></p>
           <p>1. Drop a Box. 2. Sketch on a face → draw a circle → Extrude as Hole. 3. Group. 4. Download STEP — look for Exact vs Faceted.</p>
           <p>Round cylinders and boxes export as true CAD. Stretch a cylinder oval and it still exports exact (elliptical). STL imports stay faceted mesh STEP.</p>
-          <p>Click a shape to select it. Use the inspector Model tree for suppress/reorder, and the Edge tools for fillet/chamfer.</p>
+          <p>{touchCopy("Click a shape to select it. Use the inspector Model tree for suppress/reorder, and the Edge tools for fillet/chamfer.")}</p>
           <p><strong>Beta tip</strong></p>
           <p>PeakCAD is local-first — no account. Assemblies (Group without holes) export multi-solid STEP. Sketch H/V/coincident and driving dims stick hard; fillet recipes re-apply after remesh when topology allows.</p>
         </div>

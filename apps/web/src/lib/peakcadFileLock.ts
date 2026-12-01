@@ -22,10 +22,17 @@ function asBufferSource(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+// Built in slices: adding one character at a time for a design of 100 MB or more used up the
+// desktop app's memory.
+const BASE64_SLICE = 0x6000; // a multiple of 3, so each slice encodes without padding
+
 function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const parts: string[] = [];
+  for (let start = 0; start < bytes.length; start += BASE64_SLICE) {
+    const slice = bytes.subarray(start, start + BASE64_SLICE);
+    parts.push(btoa(String.fromCharCode.apply(null, slice as unknown as number[])));
+  }
+  return parts.join("");
 }
 
 function base64ToBytes(value: string): Uint8Array | null {

@@ -15,6 +15,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useSageActive } from "@/components/workplane/Sage";
+import { tabletLayoutActive } from "@/lib/tabletLayout";
+import { macShortcutText } from "@/lib/macShell";
+import { touchText } from "@/lib/touchText";
 
 export const PEAK_TOOLTIP_DELAY_MS = 750;
 /** @deprecated Use PEAK_TOOLTIP_DELAY_MS */
@@ -44,6 +47,8 @@ export function usePeakTooltip(delayMs = PEAK_TOOLTIP_DELAY_MS) {
   const showLater: PointerEventHandler<HTMLElement> = (event) => {
     suppressNativeTooltip(event.currentTarget);
     clearTimer();
+    // On the iPad a finger has no hover: the name shows only on a press and hold.
+    if (event.pointerType !== "mouse" && tabletLayoutActive()) return;
     timerRef.current = window.setTimeout(() => setOpen(true), delayMs);
   };
 
@@ -116,13 +121,18 @@ export function PeakTooltip({
     return null;
   }
 
+  // Only ever drawn after a press, never at first paint. On the iPad there is usually no keyboard,
+  // so keyboard shortcuts stay out, and "Right-click for help" reads "Press and hold for help".
+  const tablet = tabletLayoutActive();
+  const shownHint = hint ? touchText(hint) : "";
+
   return createPortal(
     <span className="peak-tooltip" role="tooltip" style={{ left: position.x, top: position.y }}>
       <span className="peak-tooltip-row">
         <span className="peak-tooltip-label">{label}</span>
-        {shortcut ? <span className="peak-tooltip-shortcut">{shortcut}</span> : null}
+        {shortcut && !tablet ? <span className="peak-tooltip-shortcut">{macShortcutText(shortcut)}</span> : null}
       </span>
-      {hint ? <span className="peak-tooltip-hint">{hint}</span> : null}
+      {shownHint ? <span className="peak-tooltip-hint">{shownHint}</span> : null}
     </span>,
     document.body,
   );
@@ -166,6 +176,8 @@ export function PeakHelpPopover({
   if (!open || !description || typeof document === "undefined") {
     return null;
   }
+  // Drawn only once opened, so the iPad wording never meets the prebuilt page.
+  const shownDescription = touchText(description);
 
   return createPortal(
     <div
@@ -177,7 +189,7 @@ export function PeakHelpPopover({
       onPointerDown={(event) => event.stopPropagation()}
     >
       <strong>{title}</strong>
-      <p>{description}</p>
+      <p>{shownDescription}</p>
     </div>,
     document.body,
   );

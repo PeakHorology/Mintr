@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("peakcadFile", {
   defaultDir: () => ipcRenderer.invoke("peakcad:file-default-dir"),
   open: () => ipcRenderer.invoke("peakcad:file-open"),
   read: (filePath) => ipcRenderer.invoke("peakcad:file-read", filePath),
+  readHead: (filePath) => ipcRenderer.invoke("peakcad:file-read-head", filePath),
   write: (payload) => ipcRenderer.invoke("peakcad:file-write", payload),
   saveAs: (payload) => ipcRenderer.invoke("peakcad:file-save-as", payload),
   writeNew: (payload) => ipcRenderer.invoke("peakcad:file-write-new", payload),

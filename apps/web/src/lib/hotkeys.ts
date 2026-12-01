@@ -1,5 +1,7 @@
 /** Remappable editor hotkeys (app-level, stored in localStorage). */
 
+import { macKeepsCommandKey, mintrOnMac } from "@/lib/macShell";
+
 export const HOTKEYS_STORAGE_KEY = "peakcad:hotkeys";
 export const HOTKEYS_CHANGED_EVENT = "peakcad:hotkeys-changed";
 
@@ -201,10 +203,14 @@ export function chordsEqual(a: HotkeyChord, b: HotkeyChord) {
   );
 }
 
-export function formatHotkeyChord(value: HotkeyChord) {
+/**
+ * A shortcut as written on the keyboard. In the Mac app, Ctrl reads ⌘ and Alt reads Option;
+ * the few ⌘ shortcuts the Mac keeps for itself (⌘H hides the app) read Control, which also works.
+ */
+export function formatHotkeyChord(value: HotkeyChord, mac: boolean = mintrOnMac()) {
   const parts: string[] = [];
-  if (value.ctrl) parts.push("Ctrl");
-  if (value.alt) parts.push("Alt");
+  if (value.ctrl) parts.push(!mac ? "Ctrl" : macKeepsCommandKey(value.key, Boolean(value.alt || value.shift)) ? "Control" : "⌘");
+  if (value.alt) parts.push(mac ? "Option" : "Alt");
   if (value.shift) parts.push("Shift");
   const keyLabel = (() => {
     switch (value.key) {
@@ -230,7 +236,7 @@ export function formatHotkeyChord(value: HotkeyChord) {
 
 export function formatHotkeyBinding(chords: HotkeyChord[]) {
   if (!chords.length) return "None";
-  return chords.map(formatHotkeyChord).join("  or  ");
+  return chords.map((entry) => formatHotkeyChord(entry)).join("  or  ");
 }
 
 export function cloneHotkeyBindings(bindings: HotkeyBindings): HotkeyBindings {

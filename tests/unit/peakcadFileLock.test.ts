@@ -26,6 +26,21 @@ describe("peakcad file password", () => {
     await expect(decryptPeakcadText(locked, "")).rejects.toThrow(/wrong password/i);
   });
 
+  it("locks a big design and opens it again unchanged", async () => {
+    // Bigger than one encoding slice and not a multiple of it, with characters of every width.
+    const filler = "Box · Ø12 ✓ 🦕 ".repeat(9_001);
+    const plain = `${JSON.stringify({ format: "peakcad", version: 1, project: { id: "big" }, shapes: [filler] })}\n`;
+    const locked = await encryptPeakcadText(plain, "folder-secret", { iterations: TEST_ITERATIONS });
+    const envelope = JSON.parse(locked) as { ciphertext: string };
+    expect(envelope.ciphertext).toMatch(/^[A-Za-z0-9+/]+=*$/);
+    await expect(decryptPeakcadText(locked, "folder-secret")).resolves.toBe(plain);
+  });
+
+  it("tells a locked file from the first few hundred bytes alone", async () => {
+    const locked = await encryptPeakcadText('{"format":"peakcad"}\n', "secret", { iterations: TEST_ITERATIONS });
+    expect(isEncryptedPeakcadText(locked.slice(0, 512))).toBe(true);
+  });
+
   it("leaves an ordinary project file unmarked", () => {
     expect(isEncryptedPeakcadText('{"format":"peakcad","version":1,"project":{}}\n')).toBe(false);
   });

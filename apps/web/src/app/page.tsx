@@ -14,7 +14,7 @@ import { DOWNLOAD_FOLDER_STORAGE_KEY } from "@/lib/downloadFile";
 import { isDesktopShell } from "@/lib/desktopHardware";
 import { createLocalId } from "@/lib/localIds";
 import { StartupThemeTabs } from "@/components/workplane/StartupThemeTabs";
-import { applyUiTheme, loadUiTheme } from "@/lib/uiTheme";
+import { applyUiTheme, followSystemUiTheme, loadUiTheme } from "@/lib/uiTheme";
 import {
   DEFAULT_SNAP_GRID,
   DEFAULT_WORKPLANE_WORKSPACE,
@@ -50,11 +50,14 @@ import {
   serializePeakcadDocument,
   type PeakcadDocument,
   isPackedMintrGuide,
+  packPeakcadText,
   unpackMintrGuideText,
+  unpackPeakcadText,
 } from "@/lib/peakcadDocument";
 import {
   hasDesktopProjectFiles,
   openPeakcadFileText,
+  readPeakcadPathHead,
   readPeakcadPathText,
   resolveDesktopPeakcadTextByName,
   revealPeakcadFile,
@@ -136,6 +139,27 @@ import {
 import { desktopUpdateApi, readDismissedUpdateVersion, writeDismissedUpdateVersion } from "@/components/home/desktopUpdate";
 import { buildDocumentForProject, peakcadProjectMeta, projectDesignFonts, serializeProjectForDisk } from "@/components/home/projectFiles";
 import { Dashboard } from "@/components/home/Dashboard";
+import { insideIpadApp, tabletLayoutActive } from "@/lib/tabletLayout";
+import { installTabletNumberKeys } from "@/lib/tabletKeys";
+import { installTouchHoldContextMenu } from "@/lib/touchContextMenu";
+import { followIpadSafeArea, followThemeWithIpadStatusBar, ipadCloudPlugin, mintrAppOnMac } from "@/lib/ipadFiles";
+import {
+  cloudSyncMessage,
+  loadCloudSyncState,
+  otherDeviceCopyName,
+  runCloudSync,
+  saveCloudSyncState,
+  type CloudHost,
+} from "@/lib/cloudSync";
+import {
+  CLOUD_TRASH_FOLDER_KEY,
+  RECENTLY_DELETED_NAME,
+  finishedTutorialKeys,
+  forgetDeletedHere,
+  isTutorialDoneKey,
+  noteDeletedHere,
+  readDeletedHere,
+} from "@/lib/cloudLibrary";
 
 export default function Home() {
   const [mounted, setMounted] = useState(false);
@@ -191,6 +215,8 @@ export default function Home() {
    */
   const projectsFromOtherTabRef = useRef<DashboardProject[] | null>(null);
   const foldersJsonRef = useRef("");
+  // iPad and Mac app: asks for an iCloud sync a few seconds from now (set up further down).
+  const cloudSyncKickRef = useRef<(() => void) | null>(null);
   const nextProjectRevisionRef = useRef(0);
   const projectShapeSaveQueuesRef = useRef<Record<string, Promise<void>>>({});
   const projectsRef = useRef<DashboardProject[]>([]);
@@ -206,11 +232,13 @@ export default function Home() {
   const knownFilePathRef = useRef<Record<string, string>>({});
   const dashboardOrderRef = useRef<DashboardOrder>(emptyDashboardOrder());
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const viewRef = useRef<AppView>(view);
   projectsRef.current = projects;
   foldersRef.current = folders;
   projectShapesByIdRef.current = projectShapesById;
   dashboardOrderRef.current = dashboardOrder;
   activeProjectIdRef.current = activeProjectId;
+  viewRef.current = view;
 
   useEffect(() => {
     const preview = new URLSearchParams(window.location.search).get("preview-update");
@@ -250,6 +278,16 @@ export default function Home() {
     };
   }, []);
 
+  // iPad: number boxes select their number on tap and get an Enter button above the keyboard.
+  useEffect(() => (tabletLayoutActive() ? installTabletNumberKeys() : undefined), []);
+  // iPad: press and hold does what a right-click does on a computer.
+  useEffect(() => installTouchHoldContextMenu(), []);
+  // iPad app: the status bar's text follows Mintr's light or dark theme.
+  useEffect(() => followThemeWithIpadStatusBar(), []);
+  useEffect(() => followIpadSafeArea(), []);
+  // On Automatic (or before anyone has chosen), switch light/dark when the device does.
+  useEffect(() => followSystemUiTheme(), []);
+
   useEffect(() => {
     void takeCrashRecovery().then((recovered) => {
       if (recovered) setDashboardNotice("Mintr closed unexpectedly and reopened itself. Your work is back from the last autosave.");
@@ -267,7 +305,11 @@ export default function Home() {
     } catch {
       return;
     }
-    setDashboardNotice("Your designs are kept in this browser. Use Save as… in a design to keep a copy on your computer too.");
+    setDashboardNotice(
+      insideIpadApp()
+        ? `Your designs are kept in Mintr on this ${mintrAppOnMac() ? "Mac" : "iPad"}.`
+        : "Your designs are kept in this browser. Use Save as… in a design to keep a copy on your computer too.",
+    );
   }, []);
 
   useEffect(() => {
@@ -380,8 +422,10 @@ export default function Home() {
       password = entered;
     }
     if (!password) password = projectSecretsRef.current.get(project.id) ?? null;
-    if (!password) return plain;
-    return encryptPeakcadText(plain, password);
+    // Packed before locking: a locked file can no longer be packed, and designs pack 8-12x smaller.
+    const packed = await packPeakcadText(plain);
+    if (!password) return packed;
+    return encryptPeakcadText(packed, password);
   }, [askFilePassword]);
 
   const rewriteProjectDiskFile = useCallback(async (
@@ -402,16 +446,34 @@ export default function Home() {
         : existing.text;
     }
     if (!plain) return;
-    const text = nextPassword ? await encryptPeakcadText(plain, nextPassword) : plain;
+    const packed = await packPeakcadText(plain);
+    const text = nextPassword ? await encryptPeakcadText(packed, nextPassword) : packed;
     await writePeakcadText(project.filePath, text);
     if (nextPassword) projectSecretsRef.current.set(project.id, nextPassword);
     else projectSecretsRef.current.delete(project.id);
   }, []);
 
-  const rewriteFolderProjectFiles = useCallback((folderId: string, nextPassword: string | null, previousPassword: string | null) => {
+  // One file at a time: designs can be hundreds of MB, and rewriting a whole folder at once ran
+  // the desktop app out of memory, which reloaded it and asked for the folder password again.
+  const rewriteFolderProjectFiles = useCallback((
+    folderId: string,
+    nextPassword: string | null,
+    previousPassword: string | null,
+    { onlyUnlocked = false }: { onlyUnlocked?: boolean } = {},
+  ) => {
     const targets = projectsRef.current.filter((project) => project.folderId === folderId && project.filePath);
     if (targets.length === 0) return;
-    void Promise.all(targets.map((project) => rewriteProjectDiskFile(project, nextPassword, previousPassword))).catch((error) => {
+    void (async () => {
+      for (const project of targets) {
+        if (onlyUnlocked) {
+          // Only files still without the lock need it. Reading just the start of each file keeps a
+          // big design from being loaded, decrypted and written again on every unlock.
+          const head = await readPeakcadPathHead(project.filePath as string).catch(() => null);
+          if (head === null || isEncryptedPeakcadText(head)) continue;
+        }
+        await rewriteProjectDiskFile(project, nextPassword, previousPassword);
+      }
+    })().catch((error) => {
       setDashboardNotice(error instanceof Error ? error.message : "Could not protect the saved Mintr files.");
     });
   }, [rewriteProjectDiskFile]);
@@ -432,7 +494,9 @@ export default function Home() {
 
   const rememberFolderPassword = useCallback((folderId: string, password: string) => {
     folderSecretsRef.current.set(folderId, password);
-    rewriteFolderProjectFiles(folderId, password, password);
+    rewriteFolderProjectFiles(folderId, password, password, { onlyUnlocked: true });
+    // iPad and Mac app: designs in this folder waiting in iCloud can be opened now.
+    cloudSyncKickRef.current?.();
   }, [rewriteFolderProjectFiles]);
 
   const openProtectedPeakcad = useCallback(async (raw: string, path: string | null) => {
@@ -454,7 +518,8 @@ export default function Home() {
         },
       );
       if (!password || unlocked == null) return null;
-      plain = unlocked;
+      // A locked design was packed before it was locked.
+      plain = await unpackPeakcadText(unlocked);
       const document = parsePeakcadDocument(plain);
       projectSecretsRef.current.set(document.project.id, password);
       return { document, path };
@@ -957,7 +1022,12 @@ export default function Home() {
   };
 
   const applyOpenedDocument = useCallback(
-    (opened: { document: PeakcadDocument; path: string | null }, shouldOpen: boolean) => {
+    (
+      opened: { document: PeakcadDocument; path: string | null },
+      shouldOpen: boolean,
+      // iCloud sync: a newer version of a design this device has, which replaces it instead of opening as a copy.
+      { replace = false }: { replace?: boolean } = {},
+    ) => {
       const { document, path } = opened;
       // Fonts the design brought with it join this computer's fonts, so its text looks as it was made.
       const fontWarning = document.fonts?.length
@@ -1024,7 +1094,7 @@ export default function Home() {
       // overwrites the design as it is now.
       const samePath = path != null ? projectsRef.current.find((project) => project.filePath === path) : undefined;
       const sameId = projectsRef.current.find((project) => project.id === document.project.id);
-      const opensAsCopy = Boolean(
+      const opensAsCopy = !replace && Boolean(
         !samePath && sameId && (document.project.revision ?? 0) !== (sameId.revision ?? 0),
       );
       const existing = samePath ?? (opensAsCopy ? undefined : sameId);
@@ -1292,13 +1362,13 @@ export default function Home() {
     try {
       const opened = await resolveDesktopPeakcadTextByName(project.name);
       if (!opened?.path) return;
-      let plain = opened.text;
+      let plain = await unpackPeakcadText(opened.text);
       if (isEncryptedPeakcadText(plain)) {
         const password = (project.folderId ? folderSecretsRef.current.get(project.folderId) : undefined)
           ?? projectSecretsRef.current.get(project.id)
           ?? null;
         if (!password) return;
-        plain = await decryptPeakcadText(plain, password);
+        plain = await unpackPeakcadText(await decryptPeakcadText(plain, password));
       }
       const document = parsePeakcadDocument(plain);
       if (document.project.id !== project.id) return;
@@ -1738,6 +1808,11 @@ export default function Home() {
   };
 
   const deleteProject = (projectId: string) => {
+    // iPad and Mac app: the other device moves its copy to Recently deleted.
+    if (!projectId.startsWith("guide:") && ipadCloudPlugin()) {
+      const name = projectsRef.current.find((project) => project.id === projectId)?.name ?? "";
+      noteDeletedHere(window.localStorage, projectId, name, Date.now());
+    }
     if (Object.prototype.hasOwnProperty.call(projectFolderMapRef.current, projectId)) {
       const nextMap = { ...projectFolderMapRef.current };
       delete nextMap[projectId];
@@ -1967,6 +2042,257 @@ export default function Home() {
     }
     return true;
   }, [writePendingProjectFile]);
+
+  // iPad and Mac app: designs kept in step through Mintr's iCloud Drive folder. The rules are in
+  // lib/cloudSync.ts and lib/cloudLibrary.ts; this is the page's side of them. Tutorial designs
+  // themselves don't sync, only which tutorials are finished.
+  const cloudHostRef = useRef<CloudHost<PeakcadDocument> | null>(null);
+  const cloudTrashFolderId = () => {
+    try {
+      const id = window.localStorage.getItem(CLOUD_TRASH_FOLDER_KEY);
+      return id && foldersRef.current.some((folder) => folder.id === id) ? id : null;
+    } catch {
+      return null;
+    }
+  };
+  cloudHostRef.current = {
+    designs: () => projectsRef.current
+      .filter((project) => !project.id.startsWith("guide:"))
+      .map((project) => ({ id: project.id, name: project.name, revision: project.revision ?? project.updatedAt })),
+    isBusy: (id) => viewRef.current === "editor" && activeProjectIdRef.current === id,
+    textFor: async (id) => {
+      if (!(await awaitProjectSaveQueue(id))) return null;
+      const project = projectsRef.current.find((item) => item.id === id);
+      if (!project) return null;
+      let entry = projectShapesByIdRef.current[id];
+      if (!entry) {
+        const stored = await loadProjectShapes(id).catch(() => null);
+        if (!stored) return null;
+        entry = projectShapeCacheEntry(stored.revision, stored.shapes ?? [], stored.history, stored.historyIndex);
+      }
+      // What the store holds (meshes shared between undo steps), or the in-memory copy if it can't be read.
+      const plain = await serializeStoredProject(id, peakcadProjectMeta(project, entry.shapes.length), projectDesignFonts(entry)).catch(() => null)
+        ?? serializePeakcadDocument(buildDocumentForProject(project, entry));
+      // A locked folder whose password isn't known yet is skipped until it is.
+      return sealPeakcadText(project, plain, false);
+    },
+    read: async (text) => {
+      let plain = await unpackPeakcadText(text);
+      if (isEncryptedPeakcadText(plain)) {
+        // A design from a locked folder: opened with a password typed on this device, once its
+        // folder is unlocked here. Until then it waits in iCloud.
+        const passwords = new Set([...folderSecretsRef.current.values(), ...projectSecretsRef.current.values()]);
+        let unlocked: string | null = null;
+        for (const password of passwords) {
+          unlocked = await decryptPeakcadText(plain, password).catch(() => null);
+          if (unlocked != null) break;
+        }
+        if (unlocked == null) return null;
+        plain = await unpackPeakcadText(unlocked);
+      }
+      const document = parsePeakcadDocument(plain);
+      if (document.guide) return null;
+      return {
+        id: document.project.id,
+        name: document.project.name,
+        revision: document.project.revision ?? document.savedAt ?? 0,
+        payload: document,
+      };
+    },
+    apply: (design, mode) => {
+      if (mode === "copy") {
+        const id = createLocalId("project");
+        const now = Date.now();
+        applyOpenedDocument({
+          document: {
+            ...design.payload,
+            project: { ...design.payload.project, id, name: otherDeviceCopyName(design.name), revision: now, updatedAt: now },
+          },
+          path: null,
+        }, false);
+        return id;
+      }
+      applyOpenedDocument({ document: design.payload, path: null }, false, { replace: mode === "update" });
+      return design.id;
+    },
+    library: () => {
+      const order = dashboardOrderRef.current;
+      return {
+        folders: foldersRef.current.map((folder) => ({
+          id: folder.id,
+          name: folder.name,
+          createdAt: folder.createdAt,
+          passwordLock: folderForStorage(folder).passwordLock ?? null,
+        })),
+        placement: Object.fromEntries(
+          projectsRef.current
+            .filter((project) => !project.id.startsWith("guide:"))
+            .map((project) => [project.id, projectFolderMapRef.current[project.id] ?? project.folderId ?? null]),
+        ),
+        order: { folders: [...order.folders], projects: order.projects.filter((id) => !id.startsWith("guide:")), byFolder: { ...order.byFolder } },
+        done: finishedTutorialKeys(window.localStorage),
+      };
+    },
+    applyLibrary: (view) => {
+      const trashId = cloudTrashFolderId();
+      const now = Date.now();
+      const folderIds = new Set([...view.folders.map((folder) => folder.id), ...(trashId ? [trashId] : [])]);
+      const asLock = (value: unknown) => {
+        const lock = value as Partial<FolderPasswordLock> | null;
+        return lock && typeof lock.salt === "string" && typeof lock.hash === "string" && typeof lock.iterations === "number"
+          ? (lock as FolderPasswordLock)
+          : null;
+      };
+      setFolders((current) => {
+        const byId = new Map(current.map((folder) => [folder.id, folder]));
+        const next: DashboardFolder[] = view.folders.map((incoming) => {
+          const existing = byId.get(incoming.id);
+          const passwordLock = asLock(incoming.passwordLock);
+          if (existing && existing.name === incoming.name && JSON.stringify(existing.passwordLock ?? null) === JSON.stringify(passwordLock)) return existing;
+          return existing
+            ? { ...existing, name: incoming.name, passwordLock, updatedAt: now }
+            : { id: incoming.id, name: incoming.name, createdAt: incoming.createdAt, updatedAt: now, heroProjectId: null, passwordLock };
+        });
+        const trash = trashId ? byId.get(trashId) : undefined;
+        if (trash) next.push(trash);
+        return next.length === current.length && next.every((folder, index) => folder === current[index]) ? current : next;
+      });
+      // Where each design sits. Designs resting in Recently deleted stay there.
+      const targetFolder = (projectId: string) => {
+        const placed = projectFolderMapRef.current[projectId] ?? null;
+        if (trashId && placed === trashId) return trashId;
+        const wanted = view.placement[projectId] ?? null;
+        return wanted && folderIds.has(wanted) ? wanted : null;
+      };
+      setProjects((current) => {
+        const nextMap = { ...projectFolderMapRef.current };
+        let changed = false;
+        const next = current.map((project) => {
+          if (project.id.startsWith("guide:")) return project;
+          const folderId = targetFolder(project.id);
+          if ((project.folderId ?? null) === folderId && (nextMap[project.id] ?? null) === folderId) return project;
+          changed = true;
+          nextMap[project.id] = folderId;
+          return { ...project, folderId };
+        });
+        if (!changed) return current;
+        projectFolderMapRef.current = nextMap;
+        writeProjectFolderMap(nextMap);
+        projectsRef.current = next;
+        return next;
+      });
+      setDashboardOrder((current) => {
+        const safe = normalizeDashboardOrder(current);
+        const allFolders = [...new Set([...safe.folders, ...folderIds])];
+        const byFolder: Record<string, string[]> = {};
+        for (const folderId of folderIds) {
+          const members = safe.projects.filter((id) => targetFolder(id) === folderId);
+          byFolder[folderId] = folderId === trashId
+            ? syncIdOrder(safe.byFolder[folderId], members)
+            : syncIdOrder(view.order.byFolder[folderId], members);
+        }
+        const next: DashboardOrder = {
+          folders: syncIdOrder(view.order.folders, allFolders),
+          projects: syncIdOrder(view.order.projects, safe.projects),
+          byFolder,
+        };
+        if (JSON.stringify(next) === JSON.stringify(safe)) return current;
+        dashboardOrderRef.current = next;
+        writeDashboardOrder(next);
+        return next;
+      });
+      try {
+        for (const key of view.done) if (isTutorialDoneKey(key)) window.localStorage.setItem(key, "1");
+      } catch {
+        // Shown as finished next time.
+      }
+    },
+    recentlyDeletedFolder: cloudTrashFolderId,
+    moveToRecentlyDeleted: (projectId) => {
+      let trashId = cloudTrashFolderId();
+      if (!trashId) {
+        const folder = newFolder(RECENTLY_DELETED_NAME);
+        trashId = folder.id;
+        foldersRef.current = [...foldersRef.current, folder];
+        setFolders((current) => [...current, folder]);
+        updateDashboardOrder((current) => ({
+          ...current,
+          folders: [...current.folders, folder.id],
+          byFolder: { ...current.byFolder, [folder.id]: [] },
+        }));
+        try {
+          window.localStorage.setItem(CLOUD_TRASH_FOLDER_KEY, folder.id);
+        } catch {
+          // A new one is made next time.
+        }
+      }
+      moveProjectToFolder(projectId, trashId);
+    },
+    deletedHere: () => readDeletedHere(window.localStorage),
+    forgetDeletedHere: (ids) => forgetDeletedHere(window.localStorage, ids),
+  };
+
+  useEffect(() => {
+    if (!mounted) return;
+    const plugin = ipadCloudPlugin();
+    if (!plugin) return;
+    let stopped = false;
+    let running = false;
+    let again = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = async () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (stopped) return;
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      try {
+        const status = await plugin.status().catch(() => ({ available: false }));
+        const host = cloudHostRef.current;
+        if (!status.available || !host) return;
+        const { state, report } = await runCloudSync(plugin, host, loadCloudSyncState(window.localStorage));
+        saveCloudSyncState(window.localStorage, state);
+        const message = cloudSyncMessage(report);
+        if (message) setDashboardNotice(message);
+      } catch (error) {
+        // iCloud not reachable right now. The designs are safe on this device; the next run tries again.
+        console.warn("Mintr could not sync with iCloud", error);
+      } finally {
+        running = false;
+        if (again && !stopped) {
+          again = false;
+          schedule(1_000);
+        }
+      }
+    };
+    const schedule = (delay: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void run(), delay);
+    };
+    cloudSyncKickRef.current = () => schedule(PROJECT_FILE_WRITE_DELAY_MS + 1_000);
+    // MintrCloud says when files in the folder arrive or change.
+    const onCloudChange = () => schedule(1_000);
+    // Back in the app: look for changes. Leaving it: send what changed before the app is put to sleep.
+    const onVisibility = () => (document.visibilityState === "visible" ? schedule(500) : void run());
+    window.addEventListener("mintr:cloud-changed", onCloudChange);
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule(1_500);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      cloudSyncKickRef.current = null;
+      window.removeEventListener("mintr:cloud-changed", onCloudChange);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [mounted]);
+
+  // A design changed, was added or was closed: sync a few seconds later.
+  useEffect(() => {
+    cloudSyncKickRef.current?.();
+  }, [projects, view]);
 
   useEffect(() => {
     return subscribePeakcadSaveBeforeClose(async () => {

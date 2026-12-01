@@ -11,6 +11,7 @@ import {
 import { applyNativeSketchExtrudeMesh, serializeSketchExtrudeJob } from "@/lib/sketchExtrusionSolid";
 import { applyGridfinityKernelMesh, serializeGridfinityBuildJob } from "@/lib/gridfinityShape";
 import { applyLoftKernelMesh, serializeLoftJob } from "@/lib/loftShape";
+import { serializeReshapeJob } from "@/lib/reshapeSolid";
 import { applyGeneratedRevolveMesh, serializeGeneratedRevolveJob } from "@/lib/generatedRevolve";
 import type { SketchDoc } from "@/lib/sketch/types";
 import type { SketchProfile, WorkplaneShape } from "@/types/sketchforge";
@@ -63,6 +64,15 @@ export type OcctKernelLoftRequest = {
   shape: WorkplaneShape;
 };
 
+/** Build a reshaped part's exact body from its outlines. Only the Mintr engine does. */
+export type OcctKernelReshapeRequest = {
+  type: "reshape";
+  shape: WorkplaneShape;
+};
+
+/** The exact body of a reshaped part and the key it was built for. */
+export type ReshapeBuildResult = { cadBrep: string; key: string };
+
 /** Build a generated turned shape's exact solid: the desktop engine when it is there, else the worker. */
 export type OcctKernelGeneratedRevolveRequest = {
   type: "generatedRevolve";
@@ -70,6 +80,7 @@ export type OcctKernelGeneratedRevolveRequest = {
 };
 
 export type OcctKernelRequest =
+  | OcctKernelReshapeRequest
   | OcctKernelGeneratedRevolveRequest
   | OcctKernelLoftRequest
   | OcctKernelBooleanRequest
@@ -181,6 +192,11 @@ function nativeJobFor(request: OcctKernelRequest, requestId: number): NativeKern
     if (!payload) return null;
     return { id: requestId, ...payload };
   }
+  if (request.type === "reshape") {
+    const payload = serializeReshapeJob(request.shape);
+    if (!payload) return null;
+    return { id: requestId, ...payload };
+  }
   if (request.type === "generatedRevolve") {
     const payload = serializeGeneratedRevolveJob(request.shape);
     if (!payload) return null;
@@ -253,6 +269,12 @@ function nativeReplyToResult(request: OcctKernelRequest, reply: NativeKernelRepl
     const key = serializeLoftJob(request.shape)?.key;
     if (!reply.positions || !reply.indices || !cadBrep || !key) return null;
     return applyLoftKernelMesh(request.shape, reply.positions, reply.normals, reply.indices, cadBrep, key);
+  }
+  if (request.type === "reshape") {
+    const cadBrep = reply.cadBrep ?? reply.brep ?? "";
+    const key = serializeReshapeJob(request.shape)?.key;
+    if (!cadBrep.trim() || !key) return null;
+    return { cadBrep, key } satisfies ReshapeBuildResult;
   }
   if (request.type === "generatedRevolve") {
     const cadBrep = reply.cadBrep ?? reply.brep ?? "";
@@ -331,6 +353,7 @@ export async function runOcctKernelInWorker(request: OcctKernelSketchExtrudeRequ
 export async function runOcctKernelInWorker(request: OcctKernelSketchSweepRequest): Promise<SweepShapeResult | null>;
 export async function runOcctKernelInWorker(request: OcctKernelGridfinityRequest): Promise<WorkplaneShape | null>;
 export async function runOcctKernelInWorker(request: OcctKernelLoftRequest): Promise<WorkplaneShape | null>;
+export async function runOcctKernelInWorker(request: OcctKernelReshapeRequest): Promise<ReshapeBuildResult | null>;
 export async function runOcctKernelInWorker(request: OcctKernelGeneratedRevolveRequest): Promise<WorkplaneShape | null>;
 export async function runOcctKernelInWorker(request: OcctKernelRequest): Promise<unknown> {
   const requestId = nextRequestId;
@@ -338,7 +361,7 @@ export async function runOcctKernelInWorker(request: OcctKernelRequest): Promise
   const native = await tryNativeKernel(request, requestId);
   if (native.hit) return native.value;
   // Only the Mintr engine lofts; without it the preview mesh stays as the body.
-  if (request.type === "loft") {
+  if (request.type === "loft" || request.type === "reshape") {
     lastWorkerError = null;
     return null;
   }

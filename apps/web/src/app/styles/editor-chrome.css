@@ -782,6 +782,25 @@
   border-bottom-color: var(--glass-surface-strong);
 }
 
+/* Opened upward from a button at the bottom of the screen (the upright iPad's dock). */
+.toolbar-flow--up {
+  transform-origin: var(--toolbar-caret, 28px) 100%;
+}
+
+.toolbar-flow--up::before {
+  top: auto;
+  bottom: -8px;
+  border-bottom-color: transparent;
+  border-top-color: var(--control-border-strong);
+}
+
+.toolbar-flow--up::after {
+  top: auto;
+  bottom: -6px;
+  border-bottom-color: transparent;
+  border-top-color: var(--glass-surface-strong);
+}
+
 /* Moved aside to clear the inspector: the caret would point past the card's edge. */
 .toolbar-flow--no-caret::before,
 .toolbar-flow--no-caret::after {

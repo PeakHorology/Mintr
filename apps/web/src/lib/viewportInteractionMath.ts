@@ -25,6 +25,7 @@ export function shapesInteractionFingerprint(shapes: WorkplaneShape[]) {
     shape.rotationX ?? 0,
     shape.rotationZ ?? 0,
     shape.kind,
+    shape.reshape ? JSON.stringify(shape.reshape) : "",
   ].join(":")).join("|");
 }
 
@@ -283,6 +284,7 @@ export function rulerShapeTopologyKey(shape: WorkplaneShape): string {
     textCircumference: shape.textCircumference,
     textWrap: shape.textWrap,
     textSlant: shape.textSlant,
+    reshape: shape.reshape,
     mesh: [positions.length, positionSample],
     brep: [brep.length, brepSample],
     treatments: shape.edgeTreatments,

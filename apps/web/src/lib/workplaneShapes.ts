@@ -568,6 +568,8 @@ export function workplaneShapesEqual(a: WorkplaneShape, b: WorkplaneShape) {
     a.textCircumference === b.textCircumference &&
     a.textSlant === b.textSlant &&
     a.textWrap === b.textWrap &&
+    a.reshape === b.reshape &&
+    a.reshapeBrep === b.reshapeBrep &&
     a.importedMesh === b.importedMesh &&
     a.imagePlate === b.imagePlate &&
     a.sketchProfile === b.sketchProfile &&

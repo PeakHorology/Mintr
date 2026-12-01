@@ -3,12 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X } from "lucide-react";
 import { flattenLoop, groupIntoPieces, joinCurves, traceMask, type TraceResult } from "@/lib/laser/logoTrace";
-import { aiTracerDownloaded, aiTracerFor, loadAiTracer, type AiProgress } from "@/lib/photoTrace/aiTrace";
+import { aiTracerAvailable, aiTracerDownloaded, aiTracerFor, loadAiTracer, type AiProgress } from "@/lib/photoTrace/aiTrace";
 import { PAPER_SIZES, paperOrientation, scaleFromDpi, scaleFromReferences, type PaperSize, type Point } from "@/lib/photoTrace/geometry";
 import { findPaper, type Backdrop } from "@/lib/photoTrace/paper";
 import { pictureDpi, pictureToCanvas, readPicture, resizePicture, straightenPaper, type Rgba } from "@/lib/photoTrace/picture";
 import { applyStrokes, growMask, maskBounds, segmentByColour, sheetIn, type PaperArea, type TraceClick, type TraceStroke } from "@/lib/photoTrace/segment";
 import { type TracedLoop } from "@/lib/photoTrace/toSketch";
+import { tabletLayoutActive } from "@/lib/tabletLayout";
+import { macShortcutText } from "@/lib/macShell";
+import { TOUCH_MENU_HOLD_MS } from "@/lib/touchContextMenu";
+import { useTouchText } from "@/lib/touchText";
+import { useTabletLayout } from "@/lib/useTabletLayout";
 
 /** A traced outline in millimetres, from its top-left corner, y running down. */
 export type TracedPhoto = {
@@ -42,7 +47,7 @@ function remembered(): Remembered {
       backdrop: raw?.backdrop === "black" ? "black" : "white",
       sizing: raw?.sizing === "points" || raw?.sizing === "scan" ? raw.sizing : "paper",
       paper: raw?.paper && raw.paper in PAPER_SIZES ? raw.paper : "letter",
-      engine: raw?.engine === "ai" ? "ai" : "simple",
+      engine: raw?.engine === "ai" && aiTracerAvailable() ? "ai" : "simple",
     };
   } catch {
     return fallback;
@@ -108,7 +113,9 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
   const [ai, setAi] = useState<{ state: "off" | "downloading" | "thinking" | "ready" | "failed"; progress?: AiProgress; downloaded?: boolean }>({ state: "off" });
   const aiSegmentRef = useRef<((clicks: readonly TraceClick[]) => Promise<Uint8Array | null>) | null>(null);
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; viewX: number; viewY: number; corner: number | null; moved: boolean; pan: boolean } | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; viewX: number; viewY: number; corner: number | null; moved: boolean; pan: boolean; startedAt: number } | null>(null);
+  const touchCopy = useTouchText();
+  const tablet = useTabletLayout();
   // Clean-up drawn over the trace, kept through every re-trace; edits says which came last, for Undo.
   const [tool, setTool] = useState<TraceTool>("pick");
   const [brush, setBrush] = useState(16);
@@ -243,7 +250,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
     : sizing === "paper"
       ? !corners ? "Drag the four corners onto the paper's corners." : null
       : sizing === "points"
-        ? !referenceScale ? "Click two points on something you know the size of, then type the distance between them." : null
+        ? !referenceScale ? touchCopy("Click two points on something you know the size of, then type the distance between them.") : null
         : !(Number.parseFloat(dpiDraft) >= 50) ? "Type the scan's resolution in dots per inch, such as 1200." : null;
 
   /** Makes the picture to trace, with square pixels of a known size. */
@@ -511,7 +518,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
       dragRef.current = null;
       return;
     }
-    dragRef.current = { startX: event.clientX, startY: event.clientY, viewX: view.x, viewY: view.y, corner, moved: false, pan };
+    dragRef.current = { startX: event.clientX, startY: event.clientY, viewX: view.x, viewY: view.y, corner, moved: false, pan, startedAt: event.timeStamp };
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -561,7 +568,9 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
         return { ...pair, b: at };
       }));
     } else if (step === "trace") {
-      setClicks((current) => [...current, { x: at.x, y: at.y, keep: !(event.shiftKey || event.altKey) }]);
+      // On the iPad a finger has no Shift: a press and hold marks something that is not the object.
+      const held = event.pointerType !== "mouse" && event.timeStamp - drag.startedAt >= TOUCH_MENU_HOLD_MS && tabletLayoutActive();
+      setClicks((current) => [...current, { x: at.x, y: at.y, keep: !(event.shiftKey || event.altKey || held) }]);
       setEdits((current) => [...current, "click"]);
     }
   };
@@ -661,7 +670,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                 onWheel={onWheel}
                 onContextMenu={(event) => event.preventDefault()}
                 style={step === "trace" && tool !== "pick" ? { cursor: tool === "line" ? "crosshair" : brushCursor(brush, tool === "erase") } : undefined}
-                aria-label="The photo. Scroll to zoom, drag to move it."
+                aria-label={tablet ? "The photo. Drag to move it." : "The photo. Scroll to zoom, drag to move it."}
               />
             ) : (
               <button type="button" className="trace-logo-pick trace-photo-pick" onClick={() => fileInputRef.current?.click()}>
@@ -669,7 +678,10 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                 <span>JPG or PNG, taken from straight above</span>
               </button>
             )}
-            {shown ? (
+            {/* A finger has no wheel, right button or Space: it drags the photo, except with a brush. */}
+            {shown && tablet ? (
+              step === "trace" && tool !== "pick" ? null : <span className="trace-photo-hint">Drag to move the photo</span>
+            ) : shown ? (
               <span className="trace-photo-hint">
                 {step === "trace" && tool !== "pick" ? "Scroll to zoom · right-drag or hold Space to move" : "Scroll to zoom · drag to move"}
               </span>
@@ -742,7 +754,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                 {sizing === "points" ? (
                   <>
                     <p className="inline-value-dialog-note">
-                      For small parts. Put a ruler beside the part, or measure it, then click two points and type the distance between them.
+                      For small parts. Put a ruler beside the part, or measure it, then {tablet ? "tap" : "click"} two points and type the distance between them.
                       A second distance at a right angle corrects a slightly tilted photo. A third checks the other two.
                     </p>
                     {references.map((pair, index) => {
@@ -750,7 +762,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                       return (
                         <div key={index} className={`trace-photo-reference${index === activeReference ? " active" : ""}`} onClick={() => setActiveReference(index)}>
                           <span className="trace-photo-reference-name">Distance {index + 1}</span>
-                          <span className="trace-photo-reference-state">{pair.a && pair.b ? "2 points" : pair.a ? "1 point" : "click 2 points"}</span>
+                          <span className="trace-photo-reference-state">{pair.a && pair.b ? "2 points" : pair.a ? "1 point" : touchCopy("click 2 points")}</span>
                           <span className="inline-value-dialog-input-wrap">
                             <input
                               type="number"
@@ -836,32 +848,46 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                   ))}
                 </div>
                 <p className="inline-value-dialog-note">
-                  {tool === "pick" ? (
+                  {tablet ? (
+                    tool === "pick" ? (
+                      <><strong>Tap the object.</strong> Tap again on a part it missed. Press and hold a shadow or anything else that isn&apos;t the object.</>
+                    ) : tool === "draw" ? (
+                      <><strong>Paint in</strong> anything the trace missed. Use Line for a straight stroke.</>
+                    ) : tool === "line" ? (
+                      <><strong>Drag a straight line</strong> to fill in or square up an edge.</>
+                    ) : (
+                      <><strong>Paint out</strong> anything that isn&apos;t the object, like a ragged shadow.</>
+                    )
+                  ) : tool === "pick" ? (
                     <><strong>Click the object.</strong> Click again on a part it missed. Shift-click a shadow or anything else that isn&apos;t the object.</>
                   ) : tool === "draw" ? (
                     <><strong>Paint in</strong> anything the trace missed. Hold Shift for a straight stroke.</>
                   ) : tool === "line" ? (
-                    <><strong>Drag a straight line</strong> to fill in or square up an edge. Hold Ctrl as you start to erase along the line instead.</>
+                    <><strong>Drag a straight line</strong> to fill in or square up an edge. {macShortcutText("Hold Ctrl as you start to erase along the line instead.")}</>
                   ) : (
                     <><strong>Paint out</strong> anything that isn&apos;t the object, like a ragged shadow. Hold Shift for a straight stroke.</>
                   )}
                 </p>
                 {tool !== "pick" ? (
                   <label className="trace-logo-slider">
-                    <span>Brush size <em>{brush} px · [ and ] change it</em></span>
+                    <span>Brush size <em>{tablet ? `${brush} px` : `${brush} px · [ and ] change it`}</em></span>
                     <input type="range" min={2} max={120} step={1} value={brush} onChange={(event) => setBrush(Number(event.currentTarget.value))} />
                   </label>
                 ) : null}
-                <span className="trace-photo-label">Tracer</span>
-                <div className="box-maker-toggles">
-                  <div role="radiogroup" aria-label="Tracer">
-                    {(["simple", "ai"] as const).map((value) => (
-                      <button key={value} type="button" role="radio" aria-checked={engine === value} className={engine === value ? "active" : ""} onClick={() => setEngine(value)}>
-                        {value === "simple" ? "Simple" : "Better (AI)"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {aiTracerAvailable() ? (
+                  <>
+                    <span className="trace-photo-label">Tracer</span>
+                    <div className="box-maker-toggles">
+                      <div role="radiogroup" aria-label="Tracer">
+                        {(["simple", "ai"] as const).map((value) => (
+                          <button key={value} type="button" role="radio" aria-checked={engine === value} className={engine === value ? "active" : ""} onClick={() => setEngine(value)}>
+                            {value === "simple" ? "Simple" : "Better (AI)"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                ) : null}
                 {engine === "ai" ? (
                   <p className={`inline-value-dialog-note${ai.state === "failed" ? " trace-photo-problem" : ""}`}>
                     {ai.state === "downloading"
@@ -870,7 +896,7 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                         ? "Looking at the photo…"
                         : ai.state === "failed"
                           ? "The AI tracer couldn't start. It needs the internet the first time. Simple still works."
-                          : "Better for shiny, multi-coloured or low-contrast objects. It runs on this computer; the photo never leaves it."}
+                          : touchCopy("Better for shiny, multi-coloured or low-contrast objects. It runs on this computer; the photo never leaves it.")}
                   </p>
                 ) : (
                   <>
@@ -903,11 +929,11 @@ export function TracePhotoDialog({ onCancel, onMake }: { onCancel: () => void; o
                   </span>
                 </div>
                 <p className="trace-photo-size">
-                  {tracing ? "Tracing…" : objectSize ? `The object measures ${objectSize.width.toFixed(objectSize.width < 20 ? 2 : 1)} × ${objectSize.height.toFixed(objectSize.height < 20 ? 2 : 1)} mm.` : "Click the object to trace it."}
+                  {tracing ? "Tracing…" : objectSize ? `The object measures ${objectSize.width.toFixed(objectSize.width < 20 ? 2 : 1)} × ${objectSize.height.toFixed(objectSize.height < 20 ? 2 : 1)} mm.` : touchCopy("Click the object to trace it.")}
                   {" "}<span>Each pixel is {working.mmPerPixel < 0.1 ? working.mmPerPixel.toFixed(3) : working.mmPerPixel.toFixed(2)} mm.</span>
                 </p>
                 <div className="trace-photo-actions">
-                  <button type="button" className="secondary" onClick={undo} disabled={edits.length === 0} title="Undo (Ctrl+Z)">Undo</button>
+                  <button type="button" className="secondary" onClick={undo} disabled={edits.length === 0} title={macShortcutText("Undo (Ctrl+Z)")}>Undo</button>
                   <button type="button" className="secondary" onClick={() => setStep("size")}>Back</button>
                   <button type="submit" className="primary" disabled={pieces.length === 0}>Add to sketch</button>
                 </div>

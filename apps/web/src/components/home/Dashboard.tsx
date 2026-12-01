@@ -35,6 +35,7 @@ import {
   tutorialsOnHome,
 } from "@/lib/introProject";
 import { type GuideCatalogEntry, guideCardKinds, readGuideCatalog } from "@/lib/mintrGuide";
+import { TutorialCarousel } from "@/components/home/TutorialCarousel";
 import { peakcadBasename } from "@/lib/peakcadDocument";
 import {
   folderKeepsProjectsInside,
@@ -54,6 +55,7 @@ import {
   RECENT_PROJECT_COUNT,
 } from "@/components/home/dashboardConstants";
 import { formatUpdated, nextFolderName } from "@/components/home/dashboardNames";
+import { keepMenuOnScreen } from "@/lib/menuPlacement";
 import type {
   ArrangeDragPayload,
   DashboardFolder,
@@ -908,7 +910,7 @@ export function Dashboard({
           <EllipsisVertical size={19} strokeWidth={2.5} />
         </button>
         {openProjectMenuId === project.id ? (
-          <div className="project-card-menu" role="menu" aria-label={`Options for ${project.name}`}>
+          <div ref={keepMenuOnScreen} className="project-card-menu" role="menu" aria-label={`Options for ${project.name}`}>
             <button type="button" role="menuitem" onClick={() => startProjectRename(project)}>
               <Pencil size={16} />
               <span>Rename</span>
@@ -1096,7 +1098,7 @@ export function Dashboard({
           <EllipsisVertical size={19} strokeWidth={2.5} />
         </button>
         {openFolderMenuId === folder.id ? (
-          <div className="project-card-menu folder-card-menu" role="menu" aria-label={`Options for ${folder.name}`}>
+          <div ref={keepMenuOnScreen} className="project-card-menu folder-card-menu" role="menu" aria-label={`Options for ${folder.name}`}>
             <button type="button" role="menuitem" onClick={() => startFolderRename(folder)}>
               <Pencil size={16} />
               <span>Rename</span>
@@ -1404,12 +1406,7 @@ export function Dashboard({
           ) : (
             <div className="dashboard-home-sections">
               {tutorials.length > 0 || guideTutorials.length > 0 ? (
-                <section className="dashboard-home-section" aria-label="Tutorials">
-                  <div className="dashboard-subsection-header">
-                    <h2>Tutorials</h2>
-                    <span>Guided modeling</span>
-                  </div>
-                  <div className="tutorial-row">
+                <TutorialCarousel>
                     {tutorials.map((tutorial) => {
                       const started = projects.some((project) => project.id === tutorial.id);
                       return (
@@ -1456,8 +1453,7 @@ export function Dashboard({
                         </article>
                       );
                     })}
-                  </div>
-                </section>
+                </TutorialCarousel>
               ) : null}
 
               {recentProjects.length > 0 ? (

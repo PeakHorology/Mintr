@@ -16,22 +16,49 @@ export function isUiTheme(value: unknown): value is UiTheme {
   return value === "light" || value === "dark";
 }
 
-export function loadUiTheme(): UiTheme {
-  if (typeof window === "undefined") return DEFAULT_UI_THEME;
+/**
+ * What the person chose: always light, always dark, or "auto", which follows the computer's,
+ * phone's or iPad's own light/dark setting. Nothing chosen yet counts as "auto".
+ */
+export type UiThemePreference = UiTheme | "auto";
+
+export function isUiThemePreference(value: unknown): value is UiThemePreference {
+  return isUiTheme(value) || value === "auto";
+}
+
+/** The theme a preference shows, given whether the device is in dark mode. */
+export function resolveUiTheme(preference: UiThemePreference, systemDark: boolean): UiTheme {
+  if (preference === "auto") return systemDark ? "dark" : "light";
+  return preference;
+}
+
+export function systemPrefersDark(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+export function loadUiThemePreference(): UiThemePreference {
+  if (typeof window === "undefined") return "auto";
   try {
     const stored = window.localStorage.getItem(UI_THEME_STORAGE_KEY)
       ?? window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
-    if (isUiTheme(stored)) return stored;
+    if (isUiThemePreference(stored)) return stored;
   } catch {
-    // Storage unavailable — keep light.
+    // Storage unavailable: follow the device.
   }
-  return DEFAULT_UI_THEME;
+  return "auto";
 }
 
-export function saveUiTheme(theme: UiTheme) {
+/** The theme to show right now. */
+export function loadUiTheme(): UiTheme {
+  if (typeof window === "undefined") return DEFAULT_UI_THEME;
+  return resolveUiTheme(loadUiThemePreference(), systemPrefersDark());
+}
+
+export function saveUiTheme(preference: UiThemePreference) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(UI_THEME_STORAGE_KEY, theme);
+    window.localStorage.setItem(UI_THEME_STORAGE_KEY, preference);
     window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
   } catch {
     // Theme still applies in-memory for this session.
@@ -47,16 +74,40 @@ export function applyUiTheme(theme: UiTheme) {
     delete root.dataset.theme;
   }
   root.style.colorScheme = theme;
-  const desktop = (window as Window & { peakcadWindow?: { setTheme?: (theme: UiTheme) => void } }).peakcadWindow;
-  desktop?.setTheme?.(theme);
+  // The desktop window frame follows too. On Automatic it follows Windows itself ("system"),
+  // which also keeps the light/dark check above reading Windows' own setting.
+  const desktop = (window as Window & { peakcadWindow?: { setTheme?: (theme: UiTheme | "system") => void } }).peakcadWindow;
+  desktop?.setTheme?.(loadUiThemePreference() === "auto" ? "system" : theme);
 }
 
-export function setUiTheme(theme: UiTheme) {
+/** Show a theme and tell the rest of Mintr, without changing what the person chose. */
+function showUiTheme(theme: UiTheme) {
   applyUiTheme(theme);
-  saveUiTheme(theme);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(UI_THEME_CHANGED_EVENT, { detail: { theme } }));
   }
+}
+
+/** Choose light, dark or automatic, and show it. */
+export function setUiTheme(preference: UiThemePreference) {
+  saveUiTheme(preference);
+  showUiTheme(resolveUiTheme(preference, systemPrefersDark()));
+}
+
+/**
+ * While the choice is Automatic, switch when the device does (an iPad going dark at sunset,
+ * Windows changing its mode). Returns a function that stops following.
+ */
+export function followSystemUiTheme(): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => undefined;
+  const query = window.matchMedia("(prefers-color-scheme: dark)");
+  const onChange = () => {
+    if (loadUiThemePreference() !== "auto") return;
+    const next = resolveUiTheme("auto", query.matches);
+    if (next !== readAppliedUiTheme()) showUiTheme(next);
+  };
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
 }
 
 export type ThemeTransitionOrigin = { x: number; y: number };
@@ -97,18 +148,19 @@ function prefersReducedThemeMotion() {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** Apply the theme with an Apple-style circle wipe from the control that chose it. */
-export function setUiThemeWithTransition(theme: UiTheme, origin?: ThemeTransitionOrigin) {
+/** Apply the choice with an Apple-style circle wipe from the control that chose it. */
+export function setUiThemeWithTransition(preference: UiThemePreference, origin?: ThemeTransitionOrigin) {
+  const theme = resolveUiTheme(preference, systemPrefersDark());
   const kind = themeTransitionKind(readAppliedUiTheme(), theme, {
     reducedMotion: prefersReducedThemeMotion(),
     canViewTransition: typeof document !== "undefined" && canStartViewTransition(document),
   });
   if (kind === "skip") {
-    saveUiTheme(theme);
+    setUiTheme(preference);
     return;
   }
   if (kind === "instant" || typeof document === "undefined" || !canStartViewTransition(document)) {
-    setUiTheme(theme);
+    setUiTheme(preference);
     return;
   }
 
@@ -121,7 +173,7 @@ export function setUiThemeWithTransition(theme: UiTheme, origin?: ThemeTransitio
   root.classList.add("is-theme-switching");
   root.dataset.themeWipe = themeWipeDirection(theme);
   const transition = document.startViewTransition(() => {
-    setUiTheme(theme);
+    setUiTheme(preference);
   });
   void transition.finished.finally(() => {
     root.classList.remove("is-theme-switching");

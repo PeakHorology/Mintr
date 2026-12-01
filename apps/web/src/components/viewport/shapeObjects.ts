@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { createBooleanTextGeometry } from "@/lib/editorShapeMesh";
+import { createBooleanTextGeometry, reshapedShapeGeometry } from "@/lib/editorShapeMesh";
 import { meshCreaseEdges } from "@/lib/meshCreaseEdges";
 import { shapeFromSketchRevolve } from "@/lib/sketchRevolve";
 import { createGearGeometry } from "@/lib/gearMesh";
@@ -352,6 +352,15 @@ export function createShapeObject(shape: WorkplaneShape, showEdges = false, onTe
       });
       return group;
     }
+  }
+
+  const reshaped = reshapedShapeGeometry(shape);
+  if (reshaped) {
+    addMesh(group, reshaped, material, shape);
+    group.traverse((child) => {
+      child.userData.shapeId = shape.id;
+    });
+    return group;
   }
 
   switch (shape.kind) {
@@ -882,6 +891,7 @@ export function patternGeometryKey(shape: WorkplaneShape) {
     shape.sides ?? "",
     shape.steps ?? "",
     shape.kind === "gear" ? gearSpecKey(shape.gearSpec) : "",
+    shape.reshape ? JSON.stringify(shape.reshape) : "",
     mesh?.triangleCount ?? 0,
     mesh?.positions.length ?? 0,
   ].join("|");

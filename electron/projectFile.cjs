@@ -117,6 +117,8 @@ async function writeTextFile(filePath, text) {
   return allowPath(filePath);
 }
 
+const HEAD_BYTES = 512;
+
 function readTextFile(filePath) {
   const resolved = normalizePeakcadPath(filePath);
   const stat = fs.statSync(resolved);
@@ -127,6 +129,19 @@ function readTextFile(filePath) {
     throw new Error("This project file is too large to open.");
   }
   return { path: resolved, text: fs.readFileSync(resolved, "utf8") };
+}
+
+/** The first few hundred bytes of a project file: enough to tell whether it is password locked, without loading a large design. */
+function readHeadText(filePath) {
+  const resolved = normalizePeakcadPath(filePath);
+  const handle = fs.openSync(resolved, "r");
+  try {
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    const read = fs.readSync(handle, buffer, 0, HEAD_BYTES, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } finally {
+    fs.closeSync(handle);
+  }
 }
 
 function registerProjectFileIpc(app, getWindow) {
@@ -149,6 +164,7 @@ function registerProjectFileIpc(app, getWindow) {
   });
 
   ipcMain.handle("peakcad:file-read", async (_event, filePath) => readTextFile(filePath));
+  ipcMain.handle("peakcad:file-read-head", async (_event, filePath) => readHeadText(filePath));
 
   ipcMain.handle("peakcad:file-write", async (_event, payload) => {
     const resolved = assertWritable(app, payload?.path);

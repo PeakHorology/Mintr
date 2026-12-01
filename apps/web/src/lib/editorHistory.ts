@@ -136,6 +136,7 @@ function shapeFingerprintPayload(shape: WorkplaneShape): unknown {
     textCircumference: shape.textCircumference,
     textSlant: shape.textSlant,
     textWrap: shape.textWrap,
+    reshape: shape.reshape,
     locked: shape.locked || undefined,
     hidden: shape.hidden || undefined,
     construction: shape.construction || undefined,

@@ -24,6 +24,7 @@ import {
   millimetersToDisplay,
 } from "@/lib/measurementUnits";
 import type { WorkplaneWorkspaceSettings } from "@/types/sketchforge";
+import { useTouchText } from "@/lib/touchText";
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -335,6 +336,7 @@ export function CircularPatternPanel({
   editing?: boolean;
 }) {
   const [hintOpen, setHintOpen] = useState(false);
+  const touchCopy = useTouchText();
 
   return (
     <aside
@@ -358,7 +360,7 @@ export function CircularPatternPanel({
 
       <div className="edge-modifier-meta">
         <span>{sourceCount} source{sourceCount === 1 ? "" : "s"}</span>
-        <span>Click a shape to turn around its middle, or the workplane</span>
+        <span>{touchCopy("Click a shape to turn around its middle, or the workplane")}</span>
       </div>
 
       <RadiusControl
@@ -386,7 +388,7 @@ export function CircularPatternPanel({
 
       {hintOpen ? (
         <p className="edge-modifier-hint">
-          The original stays as the first copy. The rest are spaced evenly around the center and face it. Click a shape to put the center in its middle, or click the workplane to put it there. Count includes the original. Turn pattern spins the whole ring around the center, the original too. Rotation turns each copy in place by 0°, 90°, 180°, or 270°.
+          {touchCopy("The original stays as the first copy. The rest are spaced evenly around the center and face it. Click a shape to put the center in its middle, or click the workplane to put it there. Count includes the original. Turn pattern spins the whole ring around the center, the original too. Rotation turns each copy in place by 0°, 90°, 180°, or 270°.")}
         </p>
       ) : null}
 

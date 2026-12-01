@@ -1,5 +1,7 @@
 import { cadModifierRequestTimeoutMs } from "@/lib/cadModifierRuntime";
 import { hasNativeOcctKernel, requestNativeKernelJob, toNativeKernelSolids } from "@/lib/nativeKernelProtocol";
+import { meshForShape } from "@/lib/editorShapeMesh";
+import { reshapeFor } from "@/lib/shapeReshape";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
@@ -10,11 +12,20 @@ export type ShapeMeasure = {
 };
 
 function meshMeasure(shape: WorkplaneShape): ShapeMeasure | null {
-  const positions = shape.importedMesh?.positions;
+  return trianglesMeasure(shape.importedMesh?.positions, shape.importedMesh?.indices);
+}
+
+/** A reshaped part is measured from the bent mesh it is drawn with. */
+function reshapedMeasure(shape: WorkplaneShape): ShapeMeasure | null {
+  if (!reshapeFor(shape)) return null;
+  const mesh = meshForShape(shape);
+  return trianglesMeasure(mesh.vertices.flat(), mesh.faces.flat());
+}
+
+function trianglesMeasure(positions: ArrayLike<number> | undefined, indices: ArrayLike<number> | undefined): ShapeMeasure | null {
   if (!positions || positions.length < 9) return null;
   // Kernel meshes share vertices through `indices`; reading them as a triangle
   // soup counted a sliver of the body. Fall back to soup order without indices.
-  const indices = shape.importedMesh?.indices;
   const indexed = Boolean(indices && indices.length >= 3);
   const triangleCount = indexed ? Math.floor(indices!.length / 3) : Math.floor(positions.length / 9);
   const vertex = (triangle: number, corner: number) => (indexed ? indices![triangle * 3 + corner] * 3 : triangle * 9 + corner * 3);
@@ -99,5 +110,5 @@ export async function measureWorkplaneShape(shape: WorkplaneShape): Promise<Shap
       }
     }
   }
-  return meshMeasure(shape) ?? primitiveMeasure(shape);
+  return reshapedMeasure(shape) ?? meshMeasure(shape) ?? primitiveMeasure(shape);
 }

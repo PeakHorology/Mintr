@@ -5,6 +5,7 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_TransitionMode.hxx>
@@ -19,6 +20,9 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
+#include <gp_Trsf.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -349,6 +353,155 @@ bool buildLoftLocal(const nlohmann::json& loft, TopoDS_Shape& out, std::string& 
   }
   out = hollowed;
   return true;
+}
+
+namespace {
+
+// Outlines up a reshaped part joined into a solid. Each section is {y, loop} or {y, point}
+// for an end sized down to nothing; y is in the part's frame (base at -height/2).
+bool reshapeThruSections(const nlohmann::json& sections, bool smooth, TopoDS_Shape& out) {
+  if (!sections.is_array() || sections.size() < 2) return false;
+  BRepOffsetAPI_ThruSections maker(true, !smooth, 1e-6);
+  maker.CheckCompatibility(false);
+  maker.SetSmoothing(false);
+  for (const auto& section : sections) {
+    const double y = section.value("y", 0.0);
+    if (section.contains("point") && section["point"].is_array() && section["point"].size() >= 2) {
+      const gp_Pnt tip(section["point"][0].get<double>(), y, section["point"][1].get<double>());
+      maker.AddVertex(BRepBuilderAPI_MakeVertex(tip).Vertex());
+      continue;
+    }
+    if (!section.contains("loop")) return false;
+    const nlohmann::json plane = {
+      { "origin", { 0.0, y, 0.0 } },
+      { "uAxis", { 1.0, 0.0, 0.0 } },
+      { "vAxis", { 0.0, 0.0, 1.0 } },
+      { "normal", { 0.0, 1.0, 0.0 } },
+    };
+    TopoDS_Wire wire;
+    if (!wireFromLoop(section["loop"], plane, wire)) return false;
+    maker.AddWire(wire);
+  }
+  try {
+    maker.Build();
+  } catch (const Standard_Failure&) {
+    return false;
+  }
+  if (!maker.IsDone() || maker.Shape().IsNull()) return false;
+  out = maker.Shape();
+  return true;
+}
+
+// The slope's cutter: the top line seen from the side, closed well below the part, pushed
+// straight across it. Keeping what lies under it leaves the sloped top. A curving slope
+// runs one smooth curve through its points, so the top is one face and not strips.
+bool reshapeSlopeCutter(const nlohmann::json& cut, double height, TopoDS_Shape& out) {
+  if (!cut.contains("points") || !cut["points"].is_array() || cut["points"].size() < 2) return false;
+  const bool alongX = cut.value("axis", "x") == "x";
+  const bool smooth = cut.value("smooth", false);
+  std::vector<std::pair<double, double>> line;
+  for (const auto& point : cut["points"]) {
+    if (!point.is_array() || point.size() < 2) return false;
+    line.emplace_back(point[0].get<double>(), point[1].get<double>());
+  }
+  // Points are [along the axis, y]. Along X they lie in the X / Y plane; along Z, in Z / Y.
+  auto at = [&](double along, double y) { return alongX ? gp_Pnt(along, y, 0.0) : gp_Pnt(0.0, y, along); };
+  const double span = std::abs(line.back().first - line.front().first);
+  const double reach = std::max(1.0, span) * 0.25 + 1.0;
+  const double low = -height / 2.0 - reach;
+  const double dir = line.back().first >= line.front().first ? 1.0 : -1.0;
+  // Past each end the line runs on level, so the part's end faces are not cut.
+  const gp_Pnt before = at(line.front().first - dir * reach, line.front().second);
+  const gp_Pnt after = at(line.back().first + dir * reach, line.back().second);
+  BRepBuilderAPI_MakeWire wire;
+  wire.Add(BRepBuilderAPI_MakeEdge(at(line.front().first - dir * reach, low), before).Edge());
+  wire.Add(BRepBuilderAPI_MakeEdge(before, at(line.front().first, line.front().second)).Edge());
+  if (smooth && line.size() > 2) {
+    Handle(TColgp_HArray1OfPnt) poles = new TColgp_HArray1OfPnt(1, static_cast<int>(line.size()));
+    for (size_t index = 0; index < line.size(); ++index) poles->SetValue(static_cast<int>(index) + 1, at(line[index].first, line[index].second));
+    GeomAPI_Interpolate interpolate(poles, false, 1e-7);
+    interpolate.Perform();
+    if (!interpolate.IsDone()) return false;
+    wire.Add(BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge());
+  } else {
+    for (size_t index = 1; index < line.size(); ++index) {
+      const gp_Pnt from = at(line[index - 1].first, line[index - 1].second);
+      const gp_Pnt to = at(line[index].first, line[index].second);
+      if (from.Distance(to) < 1e-8) continue;
+      wire.Add(BRepBuilderAPI_MakeEdge(from, to).Edge());
+    }
+  }
+  wire.Add(BRepBuilderAPI_MakeEdge(at(line.back().first, line.back().second), after).Edge());
+  wire.Add(BRepBuilderAPI_MakeEdge(after, at(line.back().first + dir * reach, low)).Edge());
+  wire.Add(BRepBuilderAPI_MakeEdge(at(line.back().first + dir * reach, low), at(line.front().first - dir * reach, low)).Edge());
+  if (!wire.IsDone()) return false;
+  const TopoDS_Face face = BRepBuilderAPI_MakeFace(wire.Wire(), true).Face();
+  if (face.IsNull()) return false;
+  // Wide enough for any lean or turn: the part never reaches past its height plus its size.
+  const double across = 4.0 * (span + height) + 10.0;
+  const gp_Vec push = alongX ? gp_Vec(0, 0, across) : gp_Vec(across, 0, 0);
+  gp_Trsf back;
+  back.SetTranslation(push * -0.5);
+  const TopoDS_Face placed = TopoDS::Face(BRepBuilderAPI_Transform(face, back, true).Shape());
+  out = BRepPrimAPI_MakePrism(placed, push).Shape();
+  return !out.IsNull();
+}
+
+} // namespace
+
+// A reshaped box, cylinder, polygon, tube, ring or cone (apps/web/src/lib/reshapeSolid.ts):
+// its outlines joined up the part, a tube's hole joined the same way and cut out, and the
+// slope cut along its top line. Built in the part's own frame, centred on its base.
+bool buildReshapeLocal(const nlohmann::json& reshape, double height, TopoDS_Shape& out, std::string& error) {
+  const bool smooth = reshape.value("smooth", false);
+  if (!reshapeThruSections(reshape.value("sections", nlohmann::json()), smooth, out)) {
+    error = "This shape could not be reshaped that far";
+    return false;
+  }
+  if (reshape.contains("core")) {
+    TopoDS_Shape core;
+    TopoDS_Shape hollowed;
+    if (!reshapeThruSections(reshape["core"], smooth, core) || !kernelBoolean(KernelBooleanOp::Cut, out, core, hollowed)) {
+      error = "The tube's hole could not be reshaped";
+      return false;
+    }
+    out = hollowed;
+  }
+  if (reshape.contains("cut") && reshape["cut"].is_object()) {
+    TopoDS_Shape cutter;
+    TopoDS_Shape kept;
+    if (!reshapeSlopeCutter(reshape["cut"], height, cutter) || !kernelBoolean(KernelBooleanOp::Common, out, cutter, kept)) {
+      error = "The slope could not be cut";
+      return false;
+    }
+    out = kept;
+  }
+  out = kernelUnify(out);
+  if (!kernelShapeIsValid(out, 20000)) {
+    error = "The reshaped shape came out invalid";
+    return false;
+  }
+  return true;
+}
+
+nlohmann::json handleBuildReshape(const nlohmann::json& job) {
+  if (!job.contains("reshape")) return kernelFail("buildReshape is missing its outlines", true);
+  TopoDS_Shape shape;
+  std::string error;
+  const auto& sections = job["reshape"].value("sections", nlohmann::json::array());
+  double height = 0.0;
+  if (sections.is_array() && sections.size() >= 2) height = sections.back().value("y", 0.0) - sections.front().value("y", 0.0);
+  try {
+    if (!buildReshapeLocal(job["reshape"], height, shape, error)) return kernelFail(error, false);
+  } catch (const Standard_Failure& failure) {
+    return kernelFail(failure.what() ? failure.what() : "OCCT failed", true);
+  }
+  return {
+    { "ok", true },
+    { "cadBrep", kernelExportBrep(shape) },
+    { "quality", "exact" },
+    { "key", job.value("key", "") },
+  };
 }
 
 nlohmann::json handleBuildLoft(const nlohmann::json& job) {

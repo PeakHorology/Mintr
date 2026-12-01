@@ -9,6 +9,9 @@ import {
   localMeshFromImportedShape,
 } from "@/lib/stepFacetedExport";
 import { buildNativeShapeSolid, NATIVE_EXACT_KINDS } from "@/lib/shapeBrep";
+import { geometryMeshForShape } from "@/lib/editorShapeMesh";
+import { reshapeBrepIsCurrent } from "@/lib/reshapeSolid";
+import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import { importedMeshHasExactSource, resolveImportedBrepStep } from "@/lib/importedBrepSource";
 import { containsHelicalThreadSolid } from "@/lib/threadShape";
 import { booleanAngularDeflection } from "@/lib/displayTessellation";
@@ -443,11 +446,46 @@ async function buildFacetedSolid(brep: Brep, shape: WorkplaneShape): Promise<Bui
   return { solid: body, quality: "faceted" };
 }
 
+/** Turn, mirror and move a body built in the part's own frame (centred on the origin) into place. */
+function posedFromLocal(brep: Brep, body: BrepSolid, shape: WorkplaneShape): BrepSolid {
+  if (shape.mirrorX) body = brep.mirror(body, { normal: [1, 0, 0] });
+  if (shape.mirrorY) body = brep.mirror(body, { normal: [0, 1, 0] });
+  if (shape.mirrorZ) body = brep.mirror(body, { normal: [0, 0, 1] });
+  const rotZ = shape.rotationZ ?? 0;
+  const rotY = shapeYawDegrees(shape);
+  const rotX = shape.rotationX ?? 0;
+  if (rotZ) body = brep.rotate(body, rotZ, { axis: [0, 0, 1] });
+  if (rotY) body = brep.rotate(body, rotY, { axis: [0, 1, 0] });
+  if (rotX) body = brep.rotate(body, rotX, { axis: [1, 0, 0] });
+  return brep.translate(body, [shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z]);
+}
+
+/**
+ * A reshaped part: the exact body the Mintr engine built for it, centred on its base, or its
+ * bent mesh when there is none yet. Never the plain part its kind would build.
+ */
+async function buildReshapedSolid(brep: Brep, shape: WorkplaneShape, options?: BuildOptions): Promise<BuildOutcome> {
+  if (reshapeBrepIsCurrent(shape) && shape.reshapeBrep) {
+    const restored = brep.fromBREP(shape.reshapeBrep);
+    if (restored.ok) return { solid: posedFromLocal(brep, restored.value as unknown as BrepSolid, shape), quality: "exact" };
+  }
+  if (options?.allowFaceted === false) return { skip: "the reshaped shape's exact body is not built yet" };
+  const mesh = geometryMeshForShape(shape);
+  if (!mesh) return { skip: "no mesh for the reshaped shape" };
+  const imported = await importFacetedSolidFromMesh(brep, mesh);
+  if ("skip" in imported) return imported;
+  const body = brep.translate(imported.solid, [0, -shape.height / 2, 0]);
+  return { solid: posedFromLocal(brep, body, shape), quality: "faceted" };
+}
+
 async function buildLeafSolidExact(
   brep: Brep,
   shape: WorkplaneShape,
   options?: BuildOptions,
 ): Promise<BuildOutcome> {
+  if (shapeIsPlainUpright(shape) && reshapeFor(shape)) {
+    return buildReshapedSolid(brep, shape, options);
+  }
   // Modifier results (fillet/chamfer) win over the underlying primitive kind.
   // A recut display mesh keeps the threads that fillet skipped.
   if (shape.cadBrep && containsHelicalThreadSolid(shape) && options?.allowFaceted !== false && shape.importedMesh) {

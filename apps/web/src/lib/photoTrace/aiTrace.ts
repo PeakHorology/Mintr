@@ -1,5 +1,6 @@
 import type { TraceClick } from "@/lib/photoTrace/segment";
 import type { Rgba } from "@/lib/photoTrace/picture";
+import { insideIpadApp } from "@/lib/tabletLayout";
 
 /**
  * Better tracing: SlimSAM, a slimmed Segment Anything model (Apache-2.0), run on this
@@ -32,6 +33,14 @@ type SamModelInstance = {
 
 export type AiProgress = { loaded: number; total: number };
 
+/**
+ * Better tracing is left out of the iPad and Mac app: it downloads its code the first time,
+ * and apps from the App Store may only run code they ship with.
+ */
+export function aiTracerAvailable() {
+  return !insideIpadApp();
+}
+
 let loading: Promise<{ lib: TransformersModule; model: SamModelInstance; processor: SamProcessor }> | null = null;
 
 /** Whether the model is already on this computer, so turning it on needs no download. */
@@ -47,6 +56,7 @@ export async function aiTracerDownloaded() {
 
 /** Downloads (the first time) and starts the model. */
 export function loadAiTracer(onProgress?: (progress: AiProgress) => void) {
+  if (!aiTracerAvailable()) return Promise.reject(new Error("Better tracing isn't in this version of Mintr."));
   if (!loading) {
     loading = (async () => {
       const lib = (await import(/* webpackIgnore: true */ TRANSFORMERS_URL)) as TransformersModule;

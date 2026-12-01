@@ -5,6 +5,7 @@
 import { stlMegabytes } from "@/lib/laser/crystalFile";
 import { isLaserDesign } from "@/lib/laserMachine";
 import { LASER_JOB_LABEL, type LaserJob } from "@/lib/laser/cutFile";
+import { touchText } from "@/lib/touchText";
 import { TOOL_DESCRIPTIONS } from "@/lib/toolDescriptions";
 import { displayStepFromMillimeters, displayToMillimeters, formatMeasurementNumber, formatVolumeWithMilliliters, lengthDisplayUnit, millimetersToDisplay } from "@/lib/measurementUnits";
 import { partFeatureLabel, partStepSize } from "@/lib/partFeatures";
@@ -533,7 +534,8 @@ export function toolboxLabelProperties(shape: WorkplaneShape, onUpdate: ShapeIns
       value: spec.labels.map((label) => label.text).join("\n"),
       maxLength: 8000,
       multiline: true,
-      hint: "One label per line. Press Enter for the next one.",
+      // The iPad's keyboard calls the key "return".
+      hint: touchText("One label per line. Press Enter for the next one.", "One label per line. Tap return for the next one."),
       onChange: (value) => {
         // A set needs letters; an emptied box keeps the labels it had. A name keeps its own
         // letter height while it is still in the list.

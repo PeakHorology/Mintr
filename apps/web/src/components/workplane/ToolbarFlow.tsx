@@ -1,8 +1,10 @@
 "use client";
 
 import { useLayoutEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
-type Anchor = { top: number; left: number; caret: number; width: number };
+/** `bottom` is set instead of `top` when the button sits low (the iPad's bottom dock): the card opens upward. */
+type Anchor = { top: number; left: number; caret: number; width: number; bottom?: number };
 
 const TOOL_SECTION: Record<string, string> = {
   History: "History",
@@ -31,7 +33,8 @@ function anchorElement(tool: string) {
   const more = section?.parentElement?.querySelector<HTMLElement>('[aria-label="More tools"]');
   if (more || section) return more ?? section;
   // The whole section went into "More tools" on a narrow screen.
-  return document.querySelector<HTMLElement>('.editor-top-bar-tools--modify button[aria-label="More tools"]');
+  return document.querySelector<HTMLElement>('.editor-top-bar-tools--modify button[aria-label="More tools"]')
+    ?? document.querySelector<HTMLElement>('.editor-top-bar-tools--whole button[aria-label="More tools"]');
 }
 function toolbarAnchor(tool: string, width: number): Anchor {
   const margin = 12;
@@ -52,6 +55,14 @@ function toolbarAnchor(tool: string, width: number): Anchor {
     const beside = box.left - margin - panelWidth;
     if (beside >= margin) left = beside;
   }
+  // A button in the bottom half (the upright iPad's dock): open upward from it.
+  // It opens above the whole dock, not just above the button, or a tool in the dock's lower row
+  // would open its card behind the row above it.
+  if (rect.top > window.innerHeight * 0.6) {
+    const dock = button.closest<HTMLElement>(".toolbar-dock-rows, .editor-top-bar-tools")?.getBoundingClientRect();
+    const above = dock && dock.height > 0 ? Math.min(rect.top, dock.top) : rect.top;
+    return { top: 0, bottom: Math.round(window.innerHeight - above + 10), left, caret: center - left, width: panelWidth };
+  }
   // Moved under the Geometry / Sketch switch: drop below it so the card's title stays visible.
   let top = rect.bottom + 8;
   const notch = document.querySelector<HTMLElement>(".editor-mode-notch")?.getBoundingClientRect();
@@ -67,8 +78,15 @@ function toolbarAnchor(tool: string, width: number): Anchor {
   };
 }
 
+/** The tool's button sits in the upright iPad's bottom dock (tablet.css pins the dock in place). */
+function inBottomDock(tool: string) {
+  if (!document.documentElement.matches('[data-device="tablet"]')) return false;
+  const dock = anchorElement(tool)?.closest<HTMLElement>(".editor-top-bar-tools--edit, .editor-top-bar-tools--modify");
+  return Boolean(dock) && getComputedStyle(dock!).position === "fixed";
+}
+
 function sameAnchor(a: Anchor | null, b: Anchor) {
-  return Boolean(a) && a!.top === b.top && a!.left === b.left && a!.caret === b.caret && a!.width === b.width;
+  return Boolean(a) && a!.top === b.top && a!.bottom === b.bottom && a!.left === b.left && a!.caret === b.caret && a!.width === b.width;
 }
 
 /** A tool menu that opens under its toolbar button, the same way History does. */
@@ -86,11 +104,15 @@ export function ToolbarFlow({
   closing?: boolean;
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
+  // On an upright iPad a tool from the bottom dock shows its options in place of the dock,
+  // in the same strip, rather than as a card over the model.
+  const [sheet, setSheet] = useState(false);
 
   useLayoutEffect(() => {
     const place = () => {
       const next = toolbarAnchor(tool, width);
       setAnchor((current) => (sameAnchor(current, next) ? current : next));
+      setSheet(inBottomDock(tool));
     };
     place();
     window.addEventListener("resize", place);
@@ -102,19 +124,37 @@ export function ToolbarFlow({
     };
   }, [tool, width]);
   const caretShown = anchor ? anchor.caret >= 14 && anchor.caret <= anchor.width - 14 : true;
+  const up = anchor?.bottom !== undefined;
+
+  if (sheet) {
+    // Lifted out to the page itself, so it can sit over the dock (the 3D view's layer is below it).
+    return createPortal(
+      <div className={`toolbar-flow toolbar-flow--sheet${closing ? " is-closing" : ""}`} role="dialog" aria-label={label}>
+        {children}
+      </div>,
+      document.body,
+    );
+  }
 
   return (
     <div
-      className={`toolbar-flow${closing ? " is-closing" : ""}${caretShown ? "" : " toolbar-flow--no-caret"}`}
+      className={`toolbar-flow${closing ? " is-closing" : ""}${caretShown ? "" : " toolbar-flow--no-caret"}${up ? " toolbar-flow--up" : ""}`}
       role="dialog"
       aria-label={label}
-      style={anchor ? {
+      style={anchor ? (up ? {
+        bottom: anchor.bottom,
+        left: anchor.left,
+        width: anchor.width,
+        ["--toolbar-caret" as string]: `${anchor.caret}px`,
+        // Room from just above the dock up to the top bar.
+        ["--toolbar-flow-room" as string]: `min(72vh, calc(100vh - ${anchor.bottom}px - var(--editor-toolbar-height) - 16px))`,
+      } : {
         top: anchor.top,
         left: anchor.left,
         width: anchor.width,
         ["--toolbar-caret" as string]: `${anchor.caret}px`,
         ["--toolbar-flow-top" as string]: `${anchor.top}px`,
-      } : { visibility: "hidden" }}
+      }) : { visibility: "hidden" }}
     >
       {children}
     </div>

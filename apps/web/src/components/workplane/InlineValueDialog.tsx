@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useTouchText } from "@/lib/touchText";
 
 export type InlineValueField = {
   key: string;
@@ -34,6 +35,7 @@ export function InlineValueDialog({
   note,
 }: InlineValueDialogProps) {
   const titleId = useId();
+  const touchCopy = useTouchText();
   const firstInputRef = useRef<HTMLInputElement>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
     Object.fromEntries(fields.map((field) => [field.key, field.value])),
@@ -102,7 +104,7 @@ export function InlineValueDialog({
               </span>
             </label>
           ))}
-          {note ? <p className="inline-value-dialog-note">{note}</p> : null}
+          {note ? <p className="inline-value-dialog-note">{typeof note === "string" ? touchCopy(note) : note}</p> : null}
         </div>
         <footer className="inline-value-dialog-footer">
           <button type="button" className="secondary" onClick={onCancel}>

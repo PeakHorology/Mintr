@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isDesktopShell } from "@/lib/desktopHardware";
+import { insideIpadApp } from "@/lib/tabletLayout";
 import { tinkercadBookmarkletHref } from "@/lib/tinkercadBookmarklet";
 
 /**
@@ -11,12 +12,14 @@ import { tinkercadBookmarkletHref } from "@/lib/tinkercadBookmarklet";
 export function TinkercadBookmark() {
   const [open, setOpen] = useState(false);
   const [desktop, setDesktop] = useState(false);
+  const [ipad, setIpad] = useState(false);
   const [clicked, setClicked] = useState(false);
   const [copied, setCopied] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
     setDesktop(isDesktopShell());
+    setIpad(insideIpadApp());
   }, []);
 
   // React refuses javascript: addresses in href, so the bookmark's address is set on the element.
@@ -24,6 +27,9 @@ export function TinkercadBookmark() {
     if (!open || !linkRef.current) return;
     linkRef.current.setAttribute("href", tinkercadBookmarkletHref(desktop ? null : `${window.location.origin}/`));
   }, [desktop, open]);
+
+  // A bookmark in Safari can't reach into the iPad app, so the iPad app leaves this out.
+  if (ipad) return null;
 
   if (!open) {
     return (

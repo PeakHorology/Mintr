@@ -4,6 +4,8 @@ import { gearPlanLoops, normalizeGearSpec, rackPlanLoop } from "@/lib/gearProfil
 import { gridfinityRecipeForShape, isGridfinityKind, type GridfinityRecipe } from "@/lib/gridfinity";
 import { loftBuildPending, serializeLoftJob } from "@/lib/loftShape";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
+import { reshapeSolidJob, type ReshapeSolidJob } from "@/lib/reshapeSolid";
+import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import { NATIVE_EXACT_KINDS } from "@/lib/shapeBrep";
 import { groupScaleInChildFrame } from "@/lib/shapeBounds";
 import { exactThreadPlanForShape } from "@/lib/threadShape";
@@ -54,6 +56,8 @@ export type NativeKernelSolid = {
   thread?: ExactThreadPlan;
   /** A loft (`kind: "loft"`) whose exact body is still being built: its outlines in mm. */
   loft?: { sections: LoftSection[]; smooth: boolean; wall: number };
+  /** A reshaped box, cylinder, polygon, tube, ring or cone: its outlines in its own frame. */
+  reshape?: ReshapeSolidJob;
 };
 
 export type NativeKernelJob =
@@ -68,6 +72,8 @@ export type NativeKernelJob =
   | { id: number; type: "importStep"; fileName: string; step: string }
   | { id: number; type: "buildRecipe"; recipe: GridfinityRecipe; name?: string; key?: string }
   | { id: number; type: "buildLoft"; loft: { sections: LoftSection[]; smooth: boolean; wall: number }; name?: string; key?: string }
+  /** A reshaped part's exact body, from its outlines (lib/reshapeSolid.ts). */
+  | { id: number; type: "buildReshape"; reshape: ReshapeSolidJob; name?: string; key?: string }
   /** A generated turned shape (Threaded Hole, Paraboloid): its half outline spun round Y. */
   | { id: number; type: "buildRevolve"; revolve: RevolveOutline }
   | { id: number; requestId: number; type: string; [key: string]: unknown };
@@ -292,6 +298,12 @@ export function toNativeKernelSolid(shape: WorkplaneShape): NativeKernelSolid | 
     mirrorY: shape.mirrorY,
     mirrorZ: shape.mirrorZ,
   };
+  if (shapeIsPlainUpright(shape) && reshapeFor(shape)) {
+    // A reshaped part is built from its outlines each time. One bent only as a mesh can bend
+    // (a slope with a turn) has no exact body: the browser engines take its mesh instead.
+    const reshape = reshapeSolidJob(shape);
+    return reshape ? { ...pose, kind: shape.kind, reshape } : null;
+  }
   if (shape.kind === "roof" || shape.kind === "wedge") {
     pose.ridgeX = roofAnglesFromProfile(pose.width, pose.height, shape.leftAngle, shape.rightAngle).ridgeX;
   }

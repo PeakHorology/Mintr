@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Check, FolderDown, GraduationCap, Grid3X3, Info, Keyboard, LifeBuoy, Palette, Pencil, Ruler, ScrollText, SlidersHorizontal, Type, X } from "lucide-react";
+import { Bot, Check, FolderDown, GraduationCap, Grid3X3, Hand, Info, Keyboard, LifeBuoy, Palette, Pencil, Ruler, ScrollText, SlidersHorizontal, Type, X } from "lucide-react";
 import { FontSettings } from "./FontSettings";
 import { MachineSettings, useMachineChoice } from "./MachineSettings";
 import { WorkspaceSelect, WorkspaceToggle } from "./SettingsControls";
@@ -30,11 +30,16 @@ import { normalizeScaleForUnits, scaleOptionsForUnits, WORKSPACE_UNIT_OPTIONS } 
 import { DISPLAY_QUALITY_OPTIONS } from "@/lib/displayTessellation";
 import { HelpFeedbackForm } from "@/components/workplane/HelpFeedbackForm";
 import { ModelBridgeSettings } from "@/components/workplane/ModelBridgeSettings";
-import { noteIsFeatured, RELEASE_NOTES, UNRELEASED_NOTES } from "@/lib/releaseNotes";
+import { noteIsFeatured, RELEASE_NOTES, releaseNotesFor } from "@/lib/releaseNotes";
 import { DOWNLOAD_FOLDER_STORAGE_KEY } from "@/lib/downloadFile";
 import { hasDesktopProjectFiles, transitionDesktopPeakcadFiles, type ProjectFileTransition } from "@/lib/peakcadFile";
 import { SlicerSettingsFields } from "@/components/workplane/SlicerSettingsFields";
-import { loadUiTheme, setUiTheme, type UiTheme } from "@/lib/uiTheme";
+import { loadUiThemePreference, setUiTheme, type UiThemePreference } from "@/lib/uiTheme";
+import { insideIpadApp } from "@/lib/tabletLayout";
+import { mintrOnMac } from "@/lib/macShell";
+import { useTabletLayout } from "@/lib/useTabletLayout";
+import { TABLET_CONTROLS } from "@/lib/tabletControls";
+import { loadIpadAppIcon, setIpadAppIcon, type IpadAppIcon } from "@/lib/ipadFiles";
 import { completedTutorialIds, isShippedTutorialId, isTutorialCompleted, setTutorialsHidden, TUTORIALS, tutorialsAreHidden } from "@/lib/introProject";
 import { GuideKindTag } from "@/components/GuideKindTag";
 import { guideCardKinds, readGuideCatalog, type GuideCatalogEntry } from "@/lib/mintrGuide";
@@ -46,12 +51,13 @@ import type { DisplayQuality, GridSize, WorkplaneWorkspaceSettings } from "@/typ
 type WorkspaceSettings = WorkplaneWorkspaceSettings;
 type WorkspaceSettingsSection = SettingsSectionId;
 type WorkspaceSettingsContext = "project" | "app";
-type LegalDocumentId = "license" | "notices" | "offer";
+type LegalDocumentId = "privacy" | "license" | "notices" | "offer";
 
 const PEAKCAD_VERSION = process.env.NEXT_PUBLIC_PEAKCAD_VERSION ?? "";
 
 // Staged into public/legal by scripts/stage-legal-notices.mjs; relative so it resolves under the desktop shell's static server too.
 const LEGAL_DOCUMENTS: { id: LegalDocumentId; label: string; path: string }[] = [
+  { id: "privacy", label: "Privacy", path: "legal/PRIVACY.txt" },
   { id: "license", label: "View GPL-3.0 license", path: "legal/LICENSE.txt" },
   { id: "notices", label: "Third-party notices", path: "legal/THIRD-PARTY-NOTICES.txt" },
   { id: "offer", label: "Source code offer", path: "legal/SOURCE-OFFER.txt" },
@@ -229,7 +235,24 @@ export function WorkspaceSettingsModal({
     setStoredTutorialsHidden(hidden);
     onTutorialsHiddenChange?.(hidden);
   };
-  const [uiTheme, setUiThemeState] = useState<UiTheme>(() => loadUiTheme());
+  const [uiTheme, setUiThemeState] = useState<UiThemePreference>(() => loadUiThemePreference());
+  // Inside the iPad app: no download folder or AI pairing, and a choice of app icon.
+  const [ipadApp, setIpadApp] = useState(false);
+  const [onMac, setOnMac] = useState(false);
+  const notes = releaseNotesFor(ipadApp);
+  const [appIcon, setAppIconState] = useState<IpadAppIcon>("auto");
+  useEffect(() => {
+    if (!insideIpadApp()) return;
+    setIpadApp(true);
+    // A Mac keeps one icon in the Dock, so there is no icon to choose there.
+    setOnMac(mintrOnMac());
+    setAppIconState(loadIpadAppIcon());
+  }, []);
+  // The iPad layout (the app, or a browser trying it): Controls takes the place of Keyboard
+  // shortcuts and explains touch and the Apple Pencil. The shortcut list stays one tap away for
+  // anyone with a keyboard connected.
+  const tablet = useTabletLayout();
+  const [showKeyboardKeys, setShowKeyboardKeys] = useState(false);
   const [localDownloadFolder, setLocalDownloadFolder] = useState(() => downloadFolder ?? loadDownloadFolder());
   const [hotkeyQuery, setHotkeyQuery] = useState("");
   const [hotkeys, setHotkeys] = useState<HotkeyBindings>(() => loadHotkeyBindings());
@@ -496,17 +519,20 @@ export function WorkspaceSettingsModal({
               {machines === "laser" ? <LaserIcon size={18} /> : <Printer3dIcon size={18} />}
               <span>Machines</span>
             </button>
-            <button className={activeSection === "files" ? "active" : ""} aria-current={activeSection === "files" ? "page" : undefined} onClick={() => setActiveSection("files")}>
-              <FolderDown size={18} />
-              <span>Files</span>
-            </button>
+            {/* The iPad app saves through the share sheet, so it has no download folder. */}
+            {ipadApp ? null : (
+              <button className={activeSection === "files" ? "active" : ""} aria-current={activeSection === "files" ? "page" : undefined} onClick={() => setActiveSection("files")}>
+                <FolderDown size={18} />
+                <span>Files</span>
+              </button>
+            )}
             <button className={activeSection === "fonts" ? "active" : ""} aria-current={activeSection === "fonts" ? "page" : undefined} onClick={() => setActiveSection("fonts")}>
               <Type size={18} />
               <span>Fonts</span>
             </button>
             <button className={activeSection === "hotkeys" ? "active" : ""} aria-current={activeSection === "hotkeys" ? "page" : undefined} onClick={() => setActiveSection("hotkeys")}>
-              <Keyboard size={18} />
-              <span>Keyboard shortcuts</span>
+              {tablet ? <Hand size={18} /> : <Keyboard size={18} />}
+              <span>{tablet ? "Controls" : "Keyboard shortcuts"}</span>
             </button>
             <button className={activeSection === "tools" ? "active" : ""} aria-current={activeSection === "tools" ? "page" : undefined} onClick={() => setActiveSection("tools")}>
               <ToolbarSageIcon width={18} height={18} />
@@ -516,10 +542,13 @@ export function WorkspaceSettingsModal({
               <GraduationCap size={18} />
               <span>Tutorials</span>
             </button>
-            <button className={activeSection === "models" ? "active" : ""} aria-current={activeSection === "models" ? "page" : undefined} onClick={() => setActiveSection("models")}>
-              <Bot size={18} />
-              <span>AI models</span>
-            </button>
+            {/* AI models pair with a program on a computer, which the iPad app can't reach. */}
+            {ipadApp ? null : (
+              <button className={activeSection === "models" ? "active" : ""} aria-current={activeSection === "models" ? "page" : undefined} onClick={() => setActiveSection("models")}>
+                <Bot size={18} />
+                <span>AI models</span>
+              </button>
+            )}
             <button className={activeSection === "updates" ? "active" : ""} aria-current={activeSection === "updates" ? "page" : undefined} onClick={() => setActiveSection("updates")}>
               <ScrollText size={18} />
               <span>Updates</span>
@@ -554,11 +583,14 @@ export function WorkspaceSettingsModal({
                         patchWorkspace({ peakcadPro });
                       }}
                     />
-                    <p className="mintr-pro-note">
-                      <ConstructionConeIcon />
-                      <span>Under construction, a free addition to Mintr coming soon</span>
-                      <ConstructionDiggerIcon className="mintr-pro-digger" />
-                    </p>
+                    {/* The App Store turns away apps that show unfinished parts, so the app leaves the note out. */}
+                    {ipadApp ? null : (
+                      <p className="mintr-pro-note">
+                        <ConstructionConeIcon />
+                        <span>Under construction, a free addition to Mintr coming soon</span>
+                        <ConstructionDiggerIcon className="mintr-pro-digger" />
+                      </p>
+                    )}
                   </div>
                   <WorkspaceToggle
                     label="Hide tips and reminders"
@@ -599,14 +631,27 @@ export function WorkspaceSettingsModal({
                   <WorkspaceSelect
                     label="Theme"
                     tip={SETTING_TIPS.uiTheme}
-                    value={uiTheme === "dark" ? "Dark" : "Light"}
-                    options={["Light", "Dark"]}
+                    value={uiTheme === "dark" ? "Dark" : uiTheme === "light" ? "Light" : "Automatic"}
+                    options={["Light", "Dark", "Automatic"]}
                     onChange={(label) => {
-                      const next = label === "Dark" ? "dark" : "light";
+                      const next: UiThemePreference = label === "Dark" ? "dark" : label === "Light" ? "light" : "auto";
                       setUiThemeState(next);
                       setUiTheme(next);
                     }}
                   />
+                  {ipadApp && !onMac ? (
+                    <WorkspaceSelect
+                      label="App icon"
+                      tip={SETTING_TIPS.appIcon}
+                      value={appIcon === "dark" ? "Dark" : appIcon === "light" ? "Light" : "Automatic"}
+                      options={["Light", "Dark", "Automatic"]}
+                      onChange={(label) => {
+                        const next: IpadAppIcon = label === "Dark" ? "dark" : label === "Light" ? "light" : "auto";
+                        setAppIconState(next);
+                        void setIpadAppIcon(next);
+                      }}
+                    />
+                  ) : null}
                   <WorkspaceToggle
                     label="Show shadows"
                     tip={SETTING_TIPS.showShadows}
@@ -763,6 +808,7 @@ export function WorkspaceSettingsModal({
                       <span>Width</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={dimensionDrafts.width}
                         min={MIN_WORKSPACE_SIZE}
                         max={MAX_WORKSPACE_SIZE}
@@ -781,6 +827,7 @@ export function WorkspaceSettingsModal({
                       <span>Length</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={dimensionDrafts.depth}
                         min={MIN_WORKSPACE_SIZE}
                         max={MAX_WORKSPACE_SIZE}
@@ -809,6 +856,7 @@ export function WorkspaceSettingsModal({
                         <span>Block size</span>
                         <input
                           type="number"
+                          inputMode="decimal"
                           value={workspace.gridBlockSize.toFixed(workspace.accuracy)}
                           min={MIN_GRID_BLOCK_SIZE}
                           max={MAX_GRID_BLOCK_SIZE}
@@ -855,6 +903,7 @@ export function WorkspaceSettingsModal({
                       <span>Width</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={printerDrafts.printerWidth}
                         min={40}
                         max={2000}
@@ -871,6 +920,7 @@ export function WorkspaceSettingsModal({
                       <span>Depth</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={printerDrafts.printerDepth}
                         min={40}
                         max={2000}
@@ -889,6 +939,7 @@ export function WorkspaceSettingsModal({
                       <span>Height</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={printerDrafts.printerHeight}
                         min={20}
                         max={2000}
@@ -917,6 +968,7 @@ export function WorkspaceSettingsModal({
                       <span>Overhang °</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={printerDrafts.overhangAngle}
                         min={0}
                         max={85}
@@ -977,6 +1029,7 @@ export function WorkspaceSettingsModal({
                       <span>{printerKind === "resin" ? "Minimum wall" : "Nozzle"}</span>
                       <input
                         type="number"
+                        inputMode="decimal"
                         value={printerDrafts.nozzleMm}
                         min={MIN_NOZZLE_MM}
                         max={MAX_NOZZLE_MM}
@@ -1040,7 +1093,8 @@ export function WorkspaceSettingsModal({
                     checked={workspace.showTrappedResin}
                     onChange={(showTrappedResin) => patchWorkspace({ showTrappedResin })}
                   />
-                  <SlicerSettingsFields />
+                  {/* Slicers are programs on a computer; the iPad app has none to open. */}
+                  {ipadApp ? null : <SlicerSettingsFields />}
                     </>
                   ) : null}
                 />
@@ -1068,7 +1122,8 @@ export function WorkspaceSettingsModal({
                 </>
               ) : null}
 
-              {activeSection === "files" ? (
+              {/* Hidden in the app even when Sage's search points at them. */}
+              {activeSection === "files" && !ipadApp ? (
                 <>
                   <div className="workspace-section-heading">
                     <strong>Files</strong>
@@ -1158,7 +1213,9 @@ export function WorkspaceSettingsModal({
                 <>
                   <div className="workspace-section-heading">
                     <strong>Sage</strong>
-                    <span>Ask about any tool or setting. With Sage showing in a design, hover a tool or a setting to see what it does.</span>
+                    <span>{tablet
+                      ? "Ask about any tool or setting. In a design, press and hold a tool or a setting to see what it does."
+                      : "Ask about any tool or setting. With Sage showing in a design, hover a tool or a setting to see what it does."}</span>
                   </div>
                   <WorkspaceToggle
                     label="Show Sage"
@@ -1175,25 +1232,80 @@ export function WorkspaceSettingsModal({
                     />
                   ) : (
                     <p className="workspace-sage-off">
-                      Sage is hidden: no Sage button, shortcut, or search. Switch Show Sage back on to bring it back.
+                      {tablet
+                        ? "Sage is hidden: no Sage cards or search. Switch Show Sage back on to bring it back."
+                        : "Sage is hidden: no Sage button, shortcut, or search. Switch Show Sage back on to bring it back."}
                     </p>
                   )}
                 </>
               ) : null}
 
-              {activeSection === "hotkeys" ? (
+              {activeSection === "hotkeys" && tablet ? (
+                <>
+                  <div className="workspace-section-heading">
+                    <strong>Controls</strong>
+                    <span>How to work in Mintr with your fingers and an Apple Pencil.</span>
+                  </div>
+                  <div className="workspace-hotkey-index">
+                    {TABLET_CONTROLS.map((group) => (
+                      <section key={group.title} className="workspace-hotkey-category" aria-label={group.title}>
+                        <h3>{group.title}</h3>
+                        <ul>
+                          {group.rows.map((row) => (
+                            <li key={row.name}>
+                              <div className="workspace-hotkey-copy">
+                                <strong>{row.name}</strong>
+                                <p>{row.how}</p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    ))}
+                    <section className="workspace-hotkey-category" aria-label="Keyboard">
+                      <h3>Keyboard</h3>
+                      <ul>
+                        <li>
+                          <div className="workspace-hotkey-copy">
+                            <strong>Using a keyboard?</strong>
+                            <p>A keyboard connected to your iPad works too. Its shortcuts are listed here.</p>
+                          </div>
+                          <div className="workspace-hotkey-actions">
+                            <button
+                              type="button"
+                              className="workspace-hotkey-reset"
+                              aria-expanded={showKeyboardKeys}
+                              onClick={() => {
+                                setShowKeyboardKeys((shown) => !shown);
+                                setRecordingAction(null);
+                              }}
+                            >
+                              {showKeyboardKeys ? "Hide shortcuts" : "Show shortcuts"}
+                            </button>
+                          </div>
+                        </li>
+                      </ul>
+                    </section>
+                  </div>
+                </>
+              ) : null}
+
+              {/* Windows and the web always show the list; the iPad shows it when asked. */}
+              {activeSection === "hotkeys" && (!tablet || showKeyboardKeys) ? (
                 <>
                   <div className="workspace-section-heading">
                     <strong>Keyboard shortcuts</strong>
-                    <span>Click a shortcut to remap it. Esc cancels recording. Sketch and geometry can share a letter; conflicts in the same mode still clear the other action.</span>
+                    <span>{tablet
+                      ? "For a keyboard attached to the iPad. Tap a shortcut, then press the new keys to remap it. Sketch and geometry can share a letter; conflicts in the same mode still clear the other action."
+                      : "Click a shortcut to remap it. Esc cancels recording. Sketch and geometry can share a letter; conflicts in the same mode still clear the other action."}</span>
                   </div>
                   <div className="workspace-hotkey-toolbar">
                     <label className="workspace-tool-search">
                       <input
                         type="search"
                         value={hotkeyQuery}
-                        placeholder="Search hotkeys…"
-                        aria-label="Search hotkeys"
+                        placeholder={tablet ? "Search shortcuts…" : "Search hotkeys…"}
+                        aria-label={tablet ? "Search shortcuts" : "Search hotkeys"}
                         onChange={(event) => setHotkeyQuery(event.currentTarget.value)}
                       />
                     </label>
@@ -1267,7 +1379,7 @@ export function WorkspaceSettingsModal({
                 </>
               ) : null}
 
-              {activeSection === "models" ? <ModelBridgeSettings /> : null}
+              {activeSection === "models" && !ipadApp ? <ModelBridgeSettings /> : null}
 
               {activeSection === "updates" ? (
                 <>
@@ -1276,17 +1388,17 @@ export function WorkspaceSettingsModal({
                     <span>What changed in each version.</span>
                   </div>
                   <div className="workspace-updates">
-                    {UNRELEASED_NOTES.length > 0 ? (
+                    {notes.unreleased.length > 0 ? (
                       <section className="workspace-update">
                         <h3>Since {RELEASE_NOTES[0]?.version ?? "the last release"}</h3>
                         <ul>
-                          {UNRELEASED_NOTES.map((item) => (
+                          {notes.unreleased.map((item) => (
                             <li key={item} className={noteIsFeatured(item) ? "is-highlight" : undefined}>{item}</li>
                           ))}
                         </ul>
                       </section>
                     ) : null}
-                    {RELEASE_NOTES.map((release) => (
+                    {notes.releases.map((release) => (
                       <section className="workspace-update" key={release.version}>
                         <h3>
                           {release.version}
@@ -1333,7 +1445,7 @@ export function WorkspaceSettingsModal({
                     </p>
                     <p>
                       Mintr includes OpenCascade Technology (LGPL-2.1 with the Open CASCADE exception), brepjs and
-                      manifold-3d (Apache-2.0), three.js, React, Next.js, Electron, and other components under their own
+                      manifold-3d (Apache-2.0), three.js, React, Next.js, {ipadApp ? "Capacitor" : "Electron"}, and other components under their own
                       licenses. See the third-party notices for the full list and license texts.
                     </p>
                   </div>
@@ -1360,18 +1472,28 @@ export function WorkspaceSettingsModal({
             </div>
 
             <div className="workspace-modal-footer">
-              {activeSection === "hotkeys" ? (
-                <span>Hotkeys save as you change them. L is Align in geometry and Line in a sketch; D is Drop vs Dimension.</span>
+              {activeSection === "hotkeys" && tablet && !showKeyboardKeys ? (
+                <span>These controls are always on. There is nothing to set up.</span>
+              ) : activeSection === "hotkeys" ? (
+                <span>{tablet
+                  ? "Shortcuts save as you change them. L is Align in geometry and Line in a sketch; D is Drop vs Dimension."
+                  : "Hotkeys save as you change them. L is Align in geometry and Line in a sketch; D is Drop vs Dimension."}</span>
               ) : activeSection === "tools" || activeSection === "files" || activeSection === "fonts" || activeSection === "about" || activeSection === "help" ? (
                 <span>
                   {activeSection === "tools"
                     ? "Tool help is a reference only — it does not change project defaults."
                     : activeSection === "help"
-                      ? "Your design is not included. A problem report can add a saved crash note."
+                      ? ipadApp
+                        ? "Your design is not included."
+                        : "Your design is not included. A problem report can add a saved crash note."
                     : activeSection === "fonts"
-                      ? "Fonts are kept on this computer and saved inside the designs that use them."
+                      ? tablet
+                        ? "Fonts are kept on this iPad and saved inside the designs that use them."
+                        : "Fonts are kept on this computer and saved inside the designs that use them."
                     : activeSection === "about"
-                      ? "The desktop app also ships LICENSE.txt, THIRD-PARTY-NOTICES.txt, and SOURCE-OFFER.txt in its install folder, and under Help in the menu bar."
+                      ? tablet || ipadApp
+                        ? `${tablet ? "Tap" : "Click"} a button above to read the full text.`
+                        : "The desktop app also ships LICENSE.txt, THIRD-PARTY-NOTICES.txt, and SOURCE-OFFER.txt in its install folder, and under Help in the menu bar."
                       : "Download folder is remembered on this computer."}
                 </span>
               ) : (

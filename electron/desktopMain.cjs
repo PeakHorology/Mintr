@@ -639,7 +639,8 @@ if (!gotSingleInstanceLock) {
     registerCrashReportIpc(ipcMain);
     installFileMenu();
     ipcMain.on("peakcad:set-theme", (_event, theme) => {
-      if (theme !== "light" && theme !== "dark") return;
+      // "system" is Mintr's Automatic theme: follow Windows' own light/dark setting.
+      if (theme !== "light" && theme !== "dark" && theme !== "system") return;
       nativeTheme.themeSource = theme;
     });
     ipcMain.handle("peakcad:fullscreen-toggle", () => {

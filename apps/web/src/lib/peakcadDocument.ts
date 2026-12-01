@@ -65,26 +65,69 @@ function jsonSafeMeshBlob(blob: EditorHistoryMeshBlob): EditorHistoryMeshBlob {
   };
 }
 
+/** A full hash of a mesh array, used only to find exact repeats (every value is then compared). */
+function meshArrayHash(values: ArrayLike<number>) {
+  let hash = 2166136261 ^ values.length;
+  const view = new Float64Array(1);
+  const words = new Uint32Array(view.buffer);
+  for (let index = 0; index < values.length; index += 1) {
+    view[0] = values[index];
+    hash = Math.imul(hash ^ words[0], 16777619);
+    hash = Math.imul(hash ^ words[1], 16777619);
+  }
+  return `${values.length}:${hash >>> 0}`;
+}
+
+function sameNumbers(left: ArrayLike<number> | undefined, right: ArrayLike<number> | undefined) {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (!Object.is(left[index], right[index])) return false;
+  }
+  return true;
+}
+
+function sameMeshBlob(left: EditorHistoryMeshBlob, right: EditorHistoryMeshBlob) {
+  return sameNumbers(left.positions, right.positions)
+    && sameNumbers(left.indices, right.indices)
+    && sameNumbers(left.normals, right.normals)
+    && left.brepStep === right.brepStep;
+}
+
 /**
  * Undo entries shallow-copy shapes, so an imported mesh that never changed is
  * one array referenced by every entry. Writing it per entry made a 20-step
  * history of a dense STL twenty times the size of the mesh. Each distinct
- * array is written once; later entries carry a `sameAs` pointer, which older
+ * mesh is written once; later entries carry a `sameAs` pointer, which older
  * Mintr builds read as an empty mesh for that undo step and nothing worse.
+ * Repeats are found by their numbers too, not only by being the same array:
+ * a design reopened from storage holds a separate copy of the mesh in each step.
  */
 function dedupeHistoryMeshVaults(history: EditorHistoryEntry[]): EditorHistoryEntry[] {
   const firstSeen = new Map<ArrayLike<number>, string>();
+  const byContent = new Map<string, Array<{ blob: EditorHistoryMeshBlob; at: string }>>();
   return history.map((entry, entryIndex) => {
     if (!entry.meshVault) return entry;
     let changed = false;
     const meshVault: EditorHistoryMeshVault = {};
     for (const [path, blob] of Object.entries(entry.meshVault)) {
-      const existing = firstSeen.get(blob.positions);
+      if (typeof blob.sameAs === "string") {
+        meshVault[path] = blob;
+        continue;
+      }
+      let existing = firstSeen.get(blob.positions);
+      let contentKey: string | null = null;
+      if (!existing && blob.positions.length > 0) {
+        contentKey = meshArrayHash(blob.positions);
+        existing = byContent.get(contentKey)?.find((seen) => sameMeshBlob(seen.blob, blob))?.at;
+      }
       if (existing) {
         meshVault[path] = { positions: [], sameAs: existing };
         changed = true;
       } else {
-        firstSeen.set(blob.positions, `${entryIndex}/${path}`);
+        const at = `${entryIndex}/${path}`;
+        firstSeen.set(blob.positions, at);
+        if (contentKey) byContent.set(contentKey, [...(byContent.get(contentKey) ?? []), { blob, at }]);
         meshVault[path] = blob;
       }
     }
@@ -361,7 +404,7 @@ export function serializeMintrGuide(document: PeakcadDocument) {
 }
 
 /**
- * Guides are written packed: the document gzipped, as base64, inside a small labelled wrapper, so
+ * Guides (and designs, see packPeakcadText) are written packed: the document gzipped, as base64, inside a small labelled wrapper, so
  * the file stays text like every Mintr file and opens through the same path. Typically 5-10x smaller.
  */
 const PACKED_GUIDE_FORMAT = "mintrguide-packed";
@@ -370,13 +413,18 @@ export function isPackedMintrGuide(text: string) {
   return text.trimStart().startsWith(`{"format":"${PACKED_GUIDE_FORMAT}"`);
 }
 
+/** Same as isPackedMintrGuide: guides and designs are packed in the same wrapper. */
+export const isPackedPeakcadText = isPackedMintrGuide;
+
+// A multiple of 3, so each slice encodes without padding and the slices join into one base64 text.
+const BASE64_SLICE = 0x6000;
+
 function bytesToBase64(bytes: Uint8Array) {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  const parts: string[] = [];
+  for (let index = 0; index < bytes.length; index += BASE64_SLICE) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(index, index + BASE64_SLICE))));
   }
-  return btoa(binary);
+  return parts.join("");
 }
 
 function base64ToBytes(text: string) {
@@ -401,17 +449,37 @@ export async function unpackMintrGuideText(text: string): Promise<string> {
   try {
     wrapper = JSON.parse(text) as typeof wrapper;
   } catch {
-    throw new Error("This guide file is damaged.");
+    throw new Error("This Mintr file is damaged.");
   }
   if (wrapper.format !== PACKED_GUIDE_FORMAT || wrapper.encoding !== "gzip+base64" || typeof wrapper.data !== "string") {
-    throw new Error("This guide was made by a newer Mintr. Update Mintr to open it.");
+    throw new Error("This file was made by a newer Mintr. Update Mintr to open it.");
   }
   try {
     const plain = await streamThrough(base64ToBytes(wrapper.data), new DecompressionStream("gzip"));
     return new TextDecoder().decode(plain);
   } catch {
-    throw new Error("This guide file is damaged.");
+    throw new Error("This Mintr file is damaged.");
   }
+}
+
+/**
+ * Design files are written packed the same way as guides: designs repeat a lot of mesh numbers,
+ * so they shrink about eight to twelve times. Every Mintr since 1.1.7 opens packed files.
+ * Text that is already packed, or password locked, is returned as it is.
+ */
+export async function packPeakcadText(text: string): Promise<string> {
+  if (!text.trimStart().startsWith(`{"format":"${PEAKCAD_FORMAT}"`)) return text;
+  if (isEncryptedPeakcadHead(text)) return text;
+  return packMintrGuideText(text);
+}
+
+/** The project text inside a file, unpacked if it was written packed. */
+export async function unpackPeakcadText(text: string): Promise<string> {
+  return isPackedMintrGuide(text) ? unpackMintrGuideText(text) : text;
+}
+
+function isEncryptedPeakcadHead(text: string) {
+  return text.slice(0, 241).includes('"lock":"aes-256-gcm"');
 }
 
 export function parsePeakcadDocument(raw: string): PeakcadDocument {

@@ -4,16 +4,24 @@ import { useEffect, useState } from "react";
 import { ToolbarFullscreenIcon } from "@/components/icons";
 import { PeakTipButton } from "@/components/workplane/ToolNameTooltip";
 import { subscribeAppFullscreen, toggleAppFullscreen } from "@/lib/desktopWindow";
+import { mintrOnMac } from "@/lib/macShell";
+import { insideIpadApp } from "@/lib/tabletLayout";
 
 export function FullscreenButton({ variant = "toolbar" }: { variant?: "toolbar" | "dashboard" }) {
   const [full, setFull] = useState(false);
+  // A Mac window has its own green full-screen button, and the iPad app always fills the
+  // screen, so Mintr leaves this one out in both.
+  const [onMac, setOnMac] = useState(false);
 
   useEffect(() => subscribeAppFullscreen(setFull), []);
+  useEffect(() => setOnMac(mintrOnMac() || insideIpadApp()), []);
 
   const label = full ? "Exit full screen" : "Full screen";
   const toggle = () => {
     void toggleAppFullscreen().then(setFull).catch(() => setFull(false));
   };
+
+  if (onMac) return null;
 
   if (variant === "dashboard") {
     return (

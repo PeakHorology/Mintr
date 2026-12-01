@@ -212,6 +212,30 @@ export type ScrewSize = (typeof SCREW_SIZES)[number];
 export type ScrewThreadSize = ScrewSize | (string & {});
 export type ScrewHead = "none" | "counterbore" | "countersink";
 
+/** The end a Slope or Narrow runs toward: right and left along X, front (+Z) and back along Z. */
+export type ShapeReshapeSide = "right" | "left" | "front" | "back";
+
+/**
+ * Reshape (lib/shapeReshape.ts). Left out, every value means "no change", and a part with no
+ * reshape is built exactly as before. Sizes are percent of the part's Length and Width.
+ */
+export type ShapeReshape = {
+  /** Size of the top, percent. */
+  top?: number;
+  /** Size of the bottom, percent. */
+  bottom?: number;
+  /** Turn of the top against the bottom, degrees. Positive turns counter-clockwise from above. */
+  turn?: number;
+  /** Lean toward +X (right), degrees from upright. */
+  leanX?: number;
+  /** Lean toward +Z (front), degrees from upright. */
+  leanZ?: number;
+  /** The top runs down toward one end. `end`: height left there, percent. */
+  slope?: { side: ShapeReshapeSide; end: number; curve?: number };
+  /** Seen from above, the part gets thinner toward one end. `end`: width left there, percent; `start`: where it begins, percent along. */
+  narrow?: { side: ShapeReshapeSide; end: number; start?: number; curve?: number };
+};
+
 /** The settings a generated shape is rebuilt from when it changes. */
 export type GeneratedSpec =
   | { form: "plate"; cornerRadius: number }
@@ -707,6 +731,12 @@ export type WorkplaneShape = {
   textWrap?: number;
   /** Lean of the letters, in degrees (0 upright, up to 20). */
   textSlant?: number;
+  /** Top and bottom size, turn, lean, slope and narrow (lib/shapeReshape.ts). */
+  reshape?: ShapeReshape;
+  /** The reshaped part's exact body (OCCT BREP text), centred on its base, from the engine. */
+  reshapeBrep?: string;
+  /** Key of the reshape `reshapeBrep` was built from (lib/reshapeSolid.ts). */
+  reshapeBuilt?: string;
   importedMesh?: {
     positions: number[];
     /** Optional indexed triangles into `positions` (shared verts). Prefer when present. */

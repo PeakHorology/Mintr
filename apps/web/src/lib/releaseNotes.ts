@@ -20,15 +20,56 @@ export function noteIsFeatured(note: string): boolean {
 }
 
 /**
+ * Notes about other versions of Mintr (the Windows app, the browser version, slicers and laser
+ * apps it opens, its old name) mean nothing in the iPad and Mac app, so the app leaves them out.
+ */
+const OTHER_VERSIONS = /desktop|browser|\bweb\b|windows|slicer|xtool studio|lightburn|bookmark|new version is ready|ai assistants|peakcad|instagram|mintr3d\.com|ctrl\+|\bf1\b|\bf11\b|startup screen/i;
+
+export function noteFitsApp(note: string): boolean {
+  return !OTHER_VERSIONS.test(note);
+}
+
+/** The release notes to show here: all of them, or only the ones that fit the app. */
+export function releaseNotesFor(inApp: boolean): { unreleased: string[]; releases: ReleaseNotes[] } {
+  if (!inApp) return { unreleased: UNRELEASED_NOTES, releases: RELEASE_NOTES };
+  return {
+    unreleased: UNRELEASED_NOTES.filter(noteFitsApp),
+    releases: RELEASE_NOTES.map((release) => ({ ...release, items: release.items.filter(noteFitsApp) })).filter((release) => release.items.length > 0),
+  };
+}
+
+/**
  * Each item is one or two short sentences in plain English, saying what you can now do.
  * Fixes start with "Fixed:" and take one line each.
  */
 export const UNRELEASED_NOTES: string[] = [
-  "If you have a laser, switch a design between 3D print and Laser cut with the new switch at the top of the design. Mintr tells you what will happen first, and your parts stay as they are.",
-  "Guides remember the switch too: when you make a guide from a design you switched partway, the learner gets a step with a button to switch.",
+  "The iPad app has its own layout with bigger buttons. Held upright, the tools sit in two rows at the bottom, and a part's settings open on the right in place of the Shapes bar.",
+  "On iPad, Sage is always ready: press and hold any button to read what it does. A quick tap just runs it. Sage's little drawings now play there too.",
+  "On iPad, tapping a number selects it so you can type straight over it, and an Enter button sits above the keyboard.",
+  "On iPad, Export and Save as… open the share sheet, so you can save to Files or AirDrop. Import and Open use the iPad's file picker.",
+  "The iPad app has its own icon and opening screen. In Settings → Appearance you can keep the icon light, dark, or let it follow the iPad.",
 ];
 
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: "1.4.3",
+    items: [
+      featured("If you have a laser, switch a design between 3D print and Laser cut with the new switch at the top of the design. Mintr tells you what will happen first, and your parts stay as they are."),
+      "Guides remember the switch too: when you make a guide from a design you switched partway, the learner gets a step with a button to switch.",
+      featured("New in the inspector: Reshape. Shrink the top or bottom of a plain part, twist it, lean it, slope its top or narrow one end, to make vases, ramps and twisted towers."),
+      "Tutorials on the home page now sit in one row you can slide through, so a long list no longer pushes your designs down.",
+      "Mintr works by touch on a tablet: one finger turns the view, two fingers move and pinch to zoom, and a tap picks a part.",
+      "Apple Pencil works too. It picks, moves and draws like a mouse, and once you use it, your fingers only move the view, so a resting hand never changes your design.",
+      "On a tablet, touch and hold a part to add it to your selection. Hold empty space, then drag, to draw a box around several parts.",
+      "Drag shapes out of the Shapes bar with your finger, and hide the bar any time to give your design the whole screen.",
+      "Boxes that take a number bring up the number keys on a tablet.",
+      "The theme has a new Automatic choice that follows your computer's or iPad's light or dark mode. Until you pick a theme, Mintr follows it.",
+      "The Start button on the welcome screen no longer stretches tall on an upright screen.",
+      "Settings → About now has Mintr's privacy policy, in plain English.",
+      "Big designs in a locked folder open again, instead of Mintr closing and asking for the password over and over.",
+      featured("Design files are now saved much smaller, often five to ten times, with nothing lost. Older designs shrink the next time they're saved."),
+    ],
+  },
   {
     version: "1.4.2",
     items: [

@@ -4,6 +4,7 @@ import { Check, LoaderCircle, X } from "lucide-react";
 import { EdgeModifierSlider } from "@/components/workplane/EdgeModifierPanel";
 import type { FaceDirection } from "@/lib/faceBody";
 import type { WorkplaneWorkspaceSettings } from "@/types/sketchforge";
+import { useTouchText } from "@/lib/touchText";
 
 export function FacePanel({
   targetName,
@@ -69,6 +70,7 @@ export function FacePanel({
   onCancel: () => void;
 }) {
   const locked = !prepared || busy;
+  const touchCopy = useTouchText();
   const hint = !prepared
     ? "Reading the solid"
     : faceChosen
@@ -85,7 +87,7 @@ export function FacePanel({
       <div className="edge-modifier-header">
         <div>
           <strong>Pad/Pocket</strong>
-          <span>{hint}</span>
+          <span>{touchCopy(hint)}</span>
         </div>
         <button type="button" aria-label="Cancel Pad/Pocket" onClick={onCancel}><X size={20} /></button>
       </div>
@@ -94,7 +96,7 @@ export function FacePanel({
         <span>
           {separate
             ? "Create adds this as its own body, selected, and leaves the original alone."
-            : "Create groups the new sketch body with this one. Esc closes without applying."}
+            : touchCopy("Create groups the new sketch body with this one. Esc closes without applying.")}
         </span>
       </div>
       <div className="shell-openings">

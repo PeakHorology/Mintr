@@ -6,11 +6,14 @@ import { composeSketchProfile, rectangleSketchGeometry } from "@/lib/sketchDrawS
 import { shapeFromSketchProfile } from "@/lib/sketchProfileShape";
 import { defaultSketchPlane } from "@/lib/sketchPlane";
 import { createThreadShape, DEFAULT_THREAD_DESIGNATION } from "@/lib/threadShape";
-import { buildPeakcadDocument, parsePeakcadDocument } from "@/lib/peakcadDocument";
+import { buildPeakcadDocument, packMintrGuideText, parsePeakcadDocument, serializeMintrGuide, unpackMintrGuideText } from "@/lib/peakcadDocument";
 import { guidePrompt, type GuideStep } from "@/lib/mintrGuide";
 import type { EditorHistoryEntry } from "@/lib/editorHistory";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
+// Writing the guide out is opt-in: running the tests used to rewrite a 140 MB file in the
+// owner's Documents every time. Set MINTR_WRITE_EVERY_TOOL_GUIDE=1 to make it on purpose.
+const WRITE_GUIDE = process.env.MINTR_WRITE_EVERY_TOOL_GUIDE === "1";
 const GUIDE_PATH = path.join(
   process.env.USERPROFILE ?? "",
   "OneDrive",
@@ -44,7 +47,7 @@ function promptFor(history: EditorHistoryEntry[], steps: GuideStep[], shapes: Wo
 }
 
 describe("every-tool guide", () => {
-  it("walks each solid tool, then writes a guide file that opens", () => {
+  it("walks each solid tool, then writes a guide file that opens", async () => {
     const history: EditorHistoryEntry[] = [];
     const steps: GuideStep[] = [];
     const live: WorkplaneShape[] = [];
@@ -159,11 +162,18 @@ describe("every-tool guide", () => {
         steps,
       },
     });
-    mkdirSync(path.dirname(GUIDE_PATH), { recursive: true });
-    writeFileSync(GUIDE_PATH, `${JSON.stringify(document)}\n`);
-    const opened = parsePeakcadDocument(JSON.stringify(document));
+    const packed = await packMintrGuideText(serializeMintrGuide(document));
+    if (WRITE_GUIDE) {
+      mkdirSync(path.dirname(GUIDE_PATH), { recursive: true });
+      writeFileSync(GUIDE_PATH, packed);
+    }
+    // Opened the way Mintr opens a guide file: unpacked, then read.
+    const opened = parsePeakcadDocument(await unpackMintrGuideText(packed));
     expect(opened.guide?.steps).toHaveLength(steps.length);
     expect(opened.history?.length).toBe(history.length);
+    expect(opened.history?.map((entry) => entry.label)).toEqual(history.map((entry) => entry.label));
+    expect(opened.history?.[opened.history.length - 1]?.shapes.map((shape) => shape.id))
+      .toEqual(history[history.length - 1].shapes.map((shape) => shape.id));
   // It builds every shape on the menu, so it grows with the menu.
   }, 20000);
 });

@@ -7,9 +7,11 @@ import { ExtraStepGlyph, PartKindGlyph, PartsTreeEmptyGlyph, StepKindGlyph, Tool
 import { designTreeAncestors, designTreeGroupLabel, designTreePartKind, designTreeRows, extraStepKey, partExtraStepLabel, treeDropFor, type DesignTreeExtraRow, type DesignTreeRow, type PartExtraStep, type TreeDrop } from "@/lib/designTree";
 import { partFeatureLabel, partFeatureShortLabel } from "@/lib/partFeatures";
 import { listedShapeAssets, searchShapeAssets, shapeSectionsFor, type ToolbarShapeAsset } from "@/lib/shapeCatalog";
-import { beginShapeAssetDrag, endShapeAssetDrag, applyTransparentDragImage } from "@/lib/shapeAssetDrag";
+import { beginShapeAssetDrag, endShapeAssetDrag, applyTransparentDragImage, fingerDragStarts, sendFingerShapeDrag } from "@/lib/shapeAssetDrag";
 import { PeakTipButton, usePeakContextHelp } from "@/components/workplane/ToolNameTooltip";
 import { TOOL_DESCRIPTIONS } from "@/lib/toolDescriptions";
+import { mintrOnMac } from "@/lib/macShell";
+import { insideIpadApp } from "@/lib/tabletLayout";
 import type { PartFeature, ShapeAsset, WorkplaneShape } from "@/types/sketchforge";
 
 const SHAPE_DESCRIPTIONS: Record<string, string> = {
@@ -57,12 +59,18 @@ function ShapeToolButton({
 }) {
   const description = SHAPE_DESCRIPTIONS[shape.id] ?? `Add a ${shape.name.toLowerCase()} solid.`;
   const { onContextMenu, helpPortal } = usePeakContextHelp(shape.name, description);
+  const fingerDragRef = useRef<{ pointerId: number; x: number; y: number; dragging: boolean } | null>(null);
+  const [fingerDragging, setFingerDragging] = useState(false);
+  // The Mac app never finishes the browser's own drag and drop, which left shapes stuck mid-drag.
+  // In the app (Mac, or a mouse or trackpad on the iPad) the mouse drags the way a finger does.
+  const [pointerDragOnly, setPointerDragOnly] = useState(false);
+  useEffect(() => setPointerDragOnly(mintrOnMac() || insideIpadApp()), []);
 
   return (
     <button
-      className="shape-sidebar-item"
+      className={`shape-sidebar-item${fingerDragging ? " finger-dragging" : ""}`}
       type="button"
-      draggable
+      draggable={!pointerDragOnly}
       data-lesson-target={shape.generated?.form ?? shape.kind}
       aria-label={`Add ${shape.name}`}
       onContextMenu={onContextMenu}
@@ -77,8 +85,63 @@ function ShapeToolButton({
         if (event.pointerType === "touch") {
           touchShapeStartRef.current = { id: shape.id, x: event.clientX, y: event.clientY };
         }
+        if (event.pointerType !== "mouse" || (pointerDragOnly && event.button === 0)) {
+          fingerDragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+          // A finger stays with the tile it pressed; a mouse has to be held on to, or the tile
+          // stops hearing about it as soon as it leaves.
+          if (event.pointerType === "mouse") {
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId);
+            } catch {
+              // Already let go.
+            }
+          }
+        }
+      }}
+      onPointerMove={(event) => {
+        const drag = fingerDragRef.current;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        if (!drag.dragging) {
+          if (!fingerDragStarts(event.clientX - drag.x, event.clientY - drag.y)) return;
+          drag.dragging = true;
+          touchShapeStartRef.current = null;
+          beginShapeAssetDrag(shape);
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // The finger already lifted.
+          }
+          setFingerDragging(true);
+        }
+        event.preventDefault();
+        sendFingerShapeDrag({ phase: "move", x: event.clientX, y: event.clientY });
+      }}
+      onPointerCancel={(event) => {
+        const drag = fingerDragRef.current;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        fingerDragRef.current = null;
+        if (!drag.dragging) return;
+        setFingerDragging(false);
+        sendFingerShapeDrag({ phase: "cancel", x: event.clientX, y: event.clientY });
+        endShapeAssetDrag();
       }}
       onPointerUp={(event) => {
+        const drag = fingerDragRef.current;
+        if (drag && drag.pointerId === event.pointerId) {
+          fingerDragRef.current = null;
+          if (drag.dragging) {
+            event.preventDefault();
+            setFingerDragging(false);
+            // A drag never also counts as a tap that adds the shape in the middle of the plate.
+            suppressNextShapeClickRef.current = true;
+            window.setTimeout(() => {
+              suppressNextShapeClickRef.current = false;
+            }, 350);
+            sendFingerShapeDrag({ phase: "drop", x: event.clientX, y: event.clientY });
+            endShapeAssetDrag();
+            return;
+          }
+        }
         if (event.pointerType !== "touch") {
           return;
         }
@@ -115,6 +178,10 @@ function ShapeToolButton({
         onAdd(shape);
       }}
       onDragStart={(event) => {
+        if (pointerDragOnly) {
+          event.preventDefault();
+          return;
+        }
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("application/x-sketchforge-shape", JSON.stringify(shape));
         beginShapeAssetDrag(shape);

@@ -11,6 +11,8 @@ import {
 import { createGearGeometry } from "@/lib/gearMesh";
 import { shapeUsesImportedMesh } from "@/lib/gridfinity";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
+import { reshapeGeometry } from "@/lib/reshapeMesh";
+import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import { sphereTessellation } from "@/lib/sphereTessellation";
 import { CUSTOM_FONTS_EVENT, DEFAULT_TEXT_FONT, resolveTextFont, textFontCurveSegments, textGlyphFont } from "@/lib/textFonts";
 import {
@@ -605,7 +607,53 @@ function poseGlyph(
   geometry.translate(x, y, z);
 }
 
+/**
+ * A reshaped box, cylinder, polygon, tube, ring or cone: the plain part centred on the origin,
+ * bent by its reshape. Null for a part that is not reshaped. The viewport draws this and the
+ * exports and Groups use it, so both show the same part.
+ */
+export function reshapedShapeGeometry(shape: WorkplaneShape, roundSides?: number): THREE.BufferGeometry | null {
+  if (!shapeIsPlainUpright(shape)) return null;
+  const spec = reshapeFor(shape);
+  if (!spec) return null;
+  const width = shapeWidth(shape);
+  const depth = shapeDepth(shape);
+  const height = shape.height;
+  if (!(width > 0 && depth > 0 && height > 0)) return null;
+  const sides = roundSides ?? resolveShapeSides(shape.kind, shape.sides) ?? 192;
+  let plain: THREE.BufferGeometry;
+  switch (shape.kind) {
+    case "box":
+      plain = new THREE.BoxGeometry(width, height, depth);
+      break;
+    case "cylinder":
+      plain = new THREE.CylinderGeometry(1, 1, height, sides);
+      plain.scale(width / 2, 1, depth / 2);
+      break;
+    case "cone":
+      plain = new THREE.CylinderGeometry(coneUnitTopScale(shape), coneUnitBaseScale(shape), height, sides);
+      plain.scale(width / 2, 1, depth / 2);
+      break;
+    case "polygon":
+      plain = new THREE.CylinderGeometry(1, 1, height, shape.sides ?? 6);
+      plain.scale(width / 2, 1, depth / 2);
+      break;
+    case "tube":
+    case "ring":
+      plain = createBooleanHollowCylinderGeometry(width, height, depth, shape.bevel ?? 4, resolveHollowCylinderSegments());
+      plain.translate(0, -height / 2, 0);
+      break;
+    default:
+      return null;
+  }
+  const bent = reshapeGeometry(plain, spec, { width, height, depth });
+  plain.dispose();
+  return bent;
+}
+
 export function geometryMeshForShape(shape: WorkplaneShape): MeshData | null {
+  const reshaped = reshapedShapeGeometry(shape);
+  if (reshaped) return bufferGeometryToMeshData(sanitizeName(shape.name), reshaped);
   const width = shapeWidth(shape);
   const depth = shapeDepth(shape);
   const height = shape.height;

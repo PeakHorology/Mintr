@@ -63,6 +63,11 @@ function licenseFiles(dir) {
 function collectRuntimePackages() {
   const seen = new Map();
   const queue = Object.keys(rootPackage.dependencies ?? {}).map((name) => ({ name, from: root }));
+  // The iPad and Mac app shell (Capacitor and its plugins), when it is set up on this computer.
+  const ipad = join(root, "apps", "ipad");
+  if (existsSync(join(ipad, "package.json"))) {
+    for (const name of Object.keys(readPackage(ipad).dependencies ?? {})) queue.push({ name, from: ipad });
+  }
   while (queue.length) {
     const { name, from } = queue.shift();
     if (isExcluded(name)) continue;
@@ -208,6 +213,7 @@ for (const name of ["LGPL-2.1.txt", "OCCT_LGPL_EXCEPTION.txt", "occt-wasm-LICENS
 }
 const offer = readFileSync(join(legalSrc, "SOURCE-OFFER.txt"), "utf8").replaceAll("{{VERSION}}", version);
 await writeFile(join(dest, "SOURCE-OFFER.txt"), offer);
+await copyFile(join(legalSrc, "PRIVACY.txt"), join(dest, "PRIVACY.txt"));
 
 const gpl = readFileSync(join(root, "LICENSE"), "utf8").replace(/\r\n/g, "\n");
 const installerLicense = [

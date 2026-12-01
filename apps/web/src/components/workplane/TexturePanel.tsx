@@ -29,6 +29,7 @@ import { fileSizeLabel, textureFileSize, texturePrintAdvice } from "@/lib/textur
 import { textureImageFromFile, textureImageFromText, textureThumbnail } from "@/lib/texture/textureImage";
 import { CUSTOM_FONTS_EVENT, DEFAULT_TEXT_FONT, textFontOptions } from "@/lib/textFonts";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/sketchforge";
+import { useTouchText } from "@/lib/touchText";
 
 const GALLERY = SURFACE_TEXTURE_PATTERNS.filter((pattern) => pattern !== "image");
 
@@ -222,6 +223,7 @@ export function TexturePanel({
   onCancel: () => void;
 }) {
   const status = useTextureStatus(previewShape);
+  const touchCopy = useTouchText();
   const [pictureError, setPictureError] = useState<string | null>(null);
   // The last picture and the last words, so trying another pattern does not lose them.
   const [picture, setPicture] = useState<SurfaceTextureImage | null>(texture.image && !texture.image.text ? texture.image : null);
@@ -329,8 +331,11 @@ export function TexturePanel({
       {once ? (
         <p className="edge-modifier-hint">
           {texture.stamp
-            ? `Placed. Drag it to move it, or scroll over it to change its size. Pattern angle turns it.`
-            : `Move over the part to see where the ${thing} goes, then click.`}
+            ? touchCopy(
+              `Placed. Drag it to move it, or scroll over it to change its size. Pattern angle turns it.`,
+              `Placed. Drag it to move it. Pattern angle turns it.`,
+            )
+            : touchCopy(`Move over the part to see where the ${thing} goes, then click.`, `Tap the part where the ${thing} should go.`)}
         </p>
       ) : null}
       {texture.pattern === "image" && texture.placement === "each" ? (
@@ -420,8 +425,8 @@ export function TexturePanel({
       {picked && !once ? (
         <p className="edge-modifier-hint">
           {texture.picks.length === 0
-            ? "Click any side of the part you'd like textured. Click it again to take it off."
-            : `${texture.picks.length} ${texture.picks.length === 1 ? "side" : "sides"} chosen. Click another to add it, or click one again to take it off.`}
+            ? touchCopy("Click any side of the part you'd like textured. Click it again to take it off.")
+            : touchCopy(`${texture.picks.length} ${texture.picks.length === 1 ? "side" : "sides"} chosen. Click another to add it, or click one again to take it off.`)}
         </p>
       ) : null}
       <Choice

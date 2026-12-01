@@ -179,16 +179,31 @@ function clusterWidth(
 
 /** Room left in the toolbar column after the logo, file, and settings groups. */
 function availableClusterWidth(host: HTMLElement): number {
+  // On an upright iPad the tools sit in their own dock along the bottom (tablet.css), so
+  // they get the dock's width rather than a share of the top bar.
+  const rows = host.closest(".toolbar-dock-rows");
+  if (rows instanceof HTMLElement) {
+    const style = getComputedStyle(rows);
+    // Sideways the rows sit side by side, and each takes its own share of the dock (tablet.css).
+    if (style.flexDirection === "row") return host.clientWidth;
+    return rows.clientWidth - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0);
+  }
+  const dock = host.closest(".editor-top-bar-tools");
+  if (dock instanceof HTMLElement && getComputedStyle(dock).position === "fixed") return dock.clientWidth;
   const column = host.closest(".editor-top-bar-left, .editor-top-bar-right");
   if (!(column instanceof HTMLElement)) return host.clientWidth;
   const style = getComputedStyle(column);
   const gap = Number.parseFloat(style.columnGap || style.gap) || 0;
   let used = 0;
+  let counted = 0;
   for (const child of Array.from(column.children)) {
     if (!(child instanceof HTMLElement) || child === host || child.contains(host)) continue;
+    // Tools moved down into the upright iPad's dock take no room up here.
+    if (getComputedStyle(child).position === "fixed") continue;
     used += child.getBoundingClientRect().width;
+    counted += 1;
   }
-  const gapCount = Math.max(0, column.children.length - 1);
+  const gapCount = Math.max(0, counted);
   return Math.max(0, column.clientWidth - used - gap * gapCount);
 }
 
@@ -398,6 +413,7 @@ function OverflowToolRow({
 }
 
 export function EditorModeStrip({
+  part = "all",
   canUndo,
   canRedo,
   canCopy,
@@ -407,6 +423,8 @@ export function EditorModeStrip({
   onCopy,
   onPaste,
 }: {
+  /** iPad: "history" is Undo and Redo beside Settings, "clipboard" is Copy and Paste in the dock. */
+  part?: "all" | "history" | "clipboard";
   toolbarMode?: ToolbarMode;
   onToolbarModeChange?: (mode: ToolbarMode) => void;
   canUndo?: boolean;
@@ -422,18 +440,24 @@ export function EditorModeStrip({
   if (!onUndo || !onRedo) {
     return null;
   }
+  const withHistory = part !== "clipboard";
+  const withClipboard = part !== "history" && Boolean(onCopy || onPaste);
+  if (!withHistory && !withClipboard) return null;
   return (
     <OverflowToolRow
+      align={part === "history" ? "end" : "start"}
       sections={[
-        {
-          title: "History",
-          accent: "history",
-          tools: [
-            { label: "Undo", priority: 5, description: TOOL_DESCRIPTIONS.undo, icon: ToolbarUndoIcon, action: onUndo, enabled: Boolean(canUndo), shortcut: shortcutLabel(hotkeys, "undo") },
-            { label: "Redo", priority: 5, description: TOOL_DESCRIPTIONS.redo, icon: ToolbarRedoIcon, action: onRedo, enabled: Boolean(canRedo), shortcut: shortcutLabel(hotkeys, "redo") },
-          ],
-        },
-        ...((onCopy || onPaste)
+        ...(withHistory
+          ? [{
+            title: "History",
+            accent: "history" as const,
+            tools: [
+              { label: "Undo", priority: 5, description: TOOL_DESCRIPTIONS.undo, icon: ToolbarUndoIcon, action: onUndo, enabled: Boolean(canUndo), shortcut: shortcutLabel(hotkeys, "undo") },
+              { label: "Redo", priority: 5, description: TOOL_DESCRIPTIONS.redo, icon: ToolbarRedoIcon, action: onRedo, enabled: Boolean(canRedo), shortcut: shortcutLabel(hotkeys, "redo") },
+            ],
+          }]
+          : []),
+        ...(withClipboard
           ? [{
             title: "Clipboard",
             accent: "clipboard" as const,
@@ -510,7 +534,7 @@ export function EditorViewportToolbar({
   onSplit,
   laserTools = null,
 }: {
-  cluster?: "all" | "edit" | "modify";
+  cluster?: "all" | "edit" | "modify" | "dock" | "history" | "clipboard";
   toolbarMode?: ToolbarMode;
   onToolbarModeChange?: (mode: ToolbarMode) => void;
   canUndo: boolean;
@@ -661,6 +685,18 @@ export function EditorViewportToolbar({
     }
     : null;
   const modifyCluster = [combineSection, modifySection, arrangeSection, ...(laserSection ? [laserSection] : [])];
+  // On iPad History sits beside Settings, so the other groups leave it out.
+  if (cluster === "history") return <OverflowToolRow sections={[historySection]} align="end" />;
+  if (cluster === "clipboard") return <OverflowToolRow sections={[clipboardSection]} />;
+  if (cluster === "dock") {
+    // Upright on iPad: two rows along the bottom, so every tool has room.
+    return (
+      <div className="toolbar-dock-rows">
+        <OverflowToolRow sections={[clipboardSection, combineSection]} />
+        <OverflowToolRow sections={[modifySection, arrangeSection, ...(laserSection ? [laserSection] : [])]} />
+      </div>
+    );
+  }
   const sections =
     cluster === "edit" ? [historySection, clipboardSection]
       : cluster === "modify" ? modifyCluster

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useTabletLayout } from "@/lib/useTabletLayout";
 import {
   Check,
   ChevronDown,
@@ -47,6 +49,7 @@ import {
 import { usePeakContextHelp } from "@/components/workplane/ToolNameTooltip";
 import { MAX_SKETCH_POLYGON_SIDES, MIN_SKETCH_POLYGON_SIDES } from "@/lib/sketchDrawShapes";
 import { TOOL_DESCRIPTIONS } from "@/lib/toolDescriptions";
+import { useTouchText } from "@/lib/touchText";
 
 export type SketchCoachKey = SketchTool | "image";
 
@@ -145,11 +148,12 @@ export function SketchCoach({
   hovering?: boolean;
 }) {
   const coach = sketchCoach(tool, closedCount, drawingGuides, placingPoint, hovering);
+  const touchCopy = useTouchText();
   const ready = !hovering && coach.title === "Ready to extrude";
   return (
     <div className={`sketch-coach${ready ? " is-ready" : ""}${!hovering && drawingGuides ? " is-guide" : ""}`} role="status">
       <strong>{coach.title}</strong>
-      <span>{coach.body}</span>
+      <span>{touchCopy(coach.body)}</span>
     </div>
   );
 }
@@ -638,22 +642,41 @@ export function SketchRibbon({
     setShapesOpen(false);
   };
   const shapeActive = SHAPE_TOOLS.includes(sketchTool);
+  // On iPad the ribbon is the top row of the bottom dock, where Geometry's tools sit, lifted out
+  // to the page so it can sit over the dock strip (tablet.css places it).
+  const tablet = useTabletLayout();
 
   // One row where it fits. When it would wrap, fold Rules into a menu, then Adjust, then show
   // Change as icons only. Select and Draw always keep their names.
   const ribbonRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(0);
+  // Bumped on every resize, so the row measures itself again even when it was already unfolded.
+  const [fitPass, setFitPass] = useState(0);
   const [menuOpen, setMenuOpen] = useState<"adjust" | "rules" | null>(null);
   useLayoutEffect(() => {
     const ribbon = ribbonRef.current;
     if (!ribbon || compact >= 3) return;
-    if (ribbon.offsetHeight > RIBBON_ONE_ROW_MAX) setCompact((level) => Math.min(3, level + 1));
-  }, [compact, proEnabled, sketchTool, onTracePhoto]);
+    // In the iPad dock the tools fill two rows of a fixed card; they only fold once they would
+    // spill past it (a third row, or off the side).
+    const crowded = tablet
+      ? ribbon.scrollWidth > ribbon.clientWidth + 1 || ribbon.scrollHeight > ribbon.clientHeight + 1
+      : ribbon.offsetHeight > RIBBON_ONE_ROW_MAX;
+    if (crowded) setCompact((level) => Math.min(3, level + 1));
+  }, [compact, fitPass, proEnabled, sketchTool, onTracePhoto, tablet]);
+  // Moving into the iPad dock changes how much room there is: whatever was folded while the row
+  // still sat in the old place unfolds and is measured again there.
+  useEffect(() => {
+    setCompact(0);
+    setFitPass((pass) => pass + 1);
+  }, [tablet]);
   useEffect(() => {
     let frame = 0;
     const refit = () => {
       window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => setCompact(0));
+      frame = window.requestAnimationFrame(() => {
+        setCompact(0);
+        setFitPass((pass) => pass + 1);
+      });
     };
     window.addEventListener("resize", refit);
     return () => {
@@ -759,8 +782,8 @@ export function SketchRibbon({
     rule("constrain-fix", "Fix", "Lock a point or line so it cannot move.", <SketchConstraintFixIcon />),
     rule("constrain-symmetry", "Symmetry", "Mirror two points or lines across an axis.", <SketchConstraintSymmetryIcon />),
   ];
-  return (
-    <div className="sketch-ribbon" role="toolbar" aria-label="Sketch" ref={ribbonRef} data-compact={compact || undefined}>
+  const ribbon = (
+    <div className={`sketch-ribbon${tablet ? " sketch-ribbon--dock" : ""}`} role="toolbar" aria-label="Sketch" ref={ribbonRef} data-compact={compact || undefined}>
       <section className="sketch-ribbon-group">
         <span>Select</span>
         <div className="sketch-ribbon-tools">
@@ -877,4 +900,5 @@ export function SketchRibbon({
       ) : null}
     </div>
   );
+  return tablet ? createPortal(ribbon, document.body) : ribbon;
 }

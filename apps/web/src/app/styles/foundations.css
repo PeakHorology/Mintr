@@ -814,8 +814,8 @@ input[type="range"]:disabled {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  width: 196px;
+  grid-template-columns: 1fr 1fr 1fr;
+  width: 282px;
   flex: 0 0 auto;
   gap: 2px;
   padding: 3px;
@@ -832,7 +832,7 @@ input[type="range"]:disabled {
   top: 3px;
   bottom: 3px;
   left: 3px;
-  width: calc(50% - 4px);
+  width: calc((100% - 10px) / 3);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-pill);
   background: var(--control-surface);
@@ -844,6 +844,10 @@ input[type="range"]:disabled {
 
 .startup-theme-tabs[data-mode="dark"] .startup-theme-tabs-pill {
   transform: translateX(calc(100% + 2px));
+}
+
+.startup-theme-tabs[data-mode="auto"] .startup-theme-tabs-pill {
+  transform: translateX(calc(200% + 4px));
 }
 
 .startup-theme-tabs button {
@@ -972,6 +976,8 @@ html.is-theme-switching[data-theme-wipe="contract"]::view-transition-new(root) {
 
 .startup-start.dashboard-primary {
   position: relative;
+  /* Never stretch to fill a tall screen (an upright iPad drew a giant pill). */
+  flex: 0 0 auto;
   min-width: 196px;
   padding: 0 22px;
   color: #efebe8;
@@ -1783,11 +1789,81 @@ html.is-theme-switching[data-theme-wipe="contract"]::view-transition-new(root) {
   font-size: var(--text-xs);
 }
 
+/* Tutorials stay on one line and slide sideways, so a long list never pushes Recents down. */
 .tutorial-row {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 360px));
+  grid-auto-flow: column;
+  grid-auto-columns: min(100%, 320px);
   gap: 16px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 2px;
+  scrollbar-width: none;
+  /* Room for the cards' shadow and focus ring inside the scroll box. */
+  padding: 4px 2px 8px;
+  margin: -4px -2px -8px;
 }
+
+.tutorial-row::-webkit-scrollbar {
+  display: none;
+}
+
+.tutorial-row > * {
+  scroll-snap-align: start;
+}
+
+.tutorial-carousel {
+  position: relative;
+  min-width: 0;
+}
+
+/* A soft fade on the side that has more cards, so it's clear the row keeps going. */
+.tutorial-carousel.can-forward .tutorial-carousel-track {
+  mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent);
+}
+
+.tutorial-carousel.can-back .tutorial-carousel-track {
+  mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent);
+}
+
+.tutorial-carousel.can-back.can-forward .tutorial-carousel-track {
+  mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent);
+}
+
+.tutorial-carousel-header {
+  align-items: center;
+}
+
+.tutorial-carousel-arrows {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.tutorial-carousel-arrow {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--peak-text);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--control-border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.tutorial-carousel-arrow:hover:not(:disabled) {
+  border-color: #2aa77e;
+  color: #2aa77e;
+}
+
+.tutorial-carousel-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 
 /* Sage on the dashboard: a slim bar to look up a tool without opening a design. */
 .sage-home-card {
@@ -4131,6 +4207,7 @@ button.lesson-target-hot {
 .tutorial-card-cover {
   display: block;
   width: calc(100% + 32px);
+  max-width: none;
   height: 108px;
   margin: -16px -16px 2px;
   object-fit: cover;

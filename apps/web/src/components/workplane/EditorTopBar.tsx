@@ -9,6 +9,8 @@ import { useSageEnabled } from "@/lib/sagePreference";
 import { PeakTipButton, PeakTooltip, usePeakContextHelp, usePeakTooltip } from "@/components/workplane/ToolNameTooltip";
 import { TOOL_DESCRIPTIONS } from "@/lib/toolDescriptions";
 import { useToolbarFit } from "@/components/workplane/toolbarFit";
+import { useTabletLayout } from "@/lib/useTabletLayout";
+import { useTouchText } from "@/lib/touchText";
 
 type ToolbarMode = "geometry" | "sketch";
 type SketchFocusMode = "2d" | "3d";
@@ -19,6 +21,7 @@ const DEFAULT_PROJECT_NAME = "Untitled design";
 function SageSection() {
   const active = useSageActive();
   const toggle = useSageToggle();
+  const touchCopy = useTouchText();
   if (!useSageEnabled()) return null;
   return (
     <div className="editor-file-group" aria-label="Sage">
@@ -27,7 +30,10 @@ function SageSection() {
         <PeakTipButton
           className={`toolbar-icon sage-tool${active ? " active" : ""}`}
           label="Sage"
-          description="Hover a button to read what it does. A click still runs the tool. Right-click still shows the short note."
+          description={touchCopy(
+            "Hover a button to read what it does. A click still runs the tool. Right-click still shows the short note.",
+            "Touch a button to read what it does. A tap still runs the tool; press and hold to only read.",
+          )}
           aria-pressed={active}
           onClick={toggle}
         >
@@ -251,6 +257,7 @@ export function EditorTopBar({
   onToolbarModeChange,
   leftTools,
   rightTools,
+  historyTools,
   chromeBusy = null,
 }: {
   projectName?: string;
@@ -266,6 +273,8 @@ export function EditorTopBar({
   onToolbarModeChange: (mode: ToolbarMode) => void;
   leftTools?: ReactNode;
   rightTools?: ReactNode;
+  /** iPad only: Undo, History and Redo, just left of Settings. */
+  historyTools?: ReactNode;
   chromeBusy?: { progress?: number | null } | null;
 }) {
   const logo = <img className="peakcad-logo" src="assets/mintr/mintr-square.png" alt="Mintr" draggable={false} />;
@@ -274,6 +283,29 @@ export function EditorTopBar({
   const homeHelp = usePeakContextHelp("Home", TOOL_DESCRIPTIONS.home);
   const headerRef = useRef<HTMLElement>(null);
   const compact = useToolbarFit(headerRef, toolbarMode);
+  // On iPad the File buttons show their names under the icons, and the design's name sits over
+  // the Geometry/Sketch switch.
+  const tablet = useTabletLayout();
+  const fileClass = `editor-file-action${tablet ? " editor-side-file" : ""}`;
+  const importButton = (
+    <PeakTipButton className={fileClass} label="Import…" description={TOOL_DESCRIPTIONS.import} data-toolbar-tool="Import" onClick={onImport}>
+      <ToolbarImportIcon className="editor-file-action-icon" />
+      <span className="editor-file-action-text">{tablet ? "Import" : "Import…"}</span>
+    </PeakTipButton>
+  );
+  const exportButton = (
+    <PeakTipButton className={fileClass} label="Export…" description={TOOL_DESCRIPTIONS.export} shortcut="Ctrl + E" data-toolbar-tool="Export" data-lesson-target="export" onClick={onExport}>
+      <ToolbarExportIcon className="editor-file-action-icon" />
+      <span className="editor-file-action-text">{tablet ? "Export" : "Export…"}</span>
+    </PeakTipButton>
+  );
+  const title = (
+    <EditorProjectTitle
+      projectName={projectName ?? DEFAULT_PROJECT_NAME}
+      onProjectNameChange={onProjectNameChange}
+    />
+  );
+  const modeTabs = <EditorModeTabs toolbarMode={toolbarMode} onToolbarModeChange={onToolbarModeChange} />;
 
   return (
     <header ref={headerRef} className={`editor-top-bar${compact ? " is-compact" : ""}`}>
@@ -302,54 +334,45 @@ export function EditorTopBar({
             {logo}
           </div>
         )}
-        <SageSection />
+        {/* On iPad Sage is always on, so it needs no button: a press and hold asks it. */}
+        {tablet ? null : <SageSection />}
         <div className="editor-file-group" aria-label="File">
           <div className="toolbar-section-label">File</div>
           <div className="toolbar-section-tools">
-            <PeakTipButton className="editor-file-action" label="Import…" description={TOOL_DESCRIPTIONS.import} data-toolbar-tool="Import" onClick={onImport}>
-              <ToolbarImportIcon className="editor-file-action-icon" />
-              <span className="editor-file-action-text">Import…</span>
-            </PeakTipButton>
+            {importButton}
             {hasMatchingSavedFile && onSaveProject ? (
-              <PeakTipButton className="editor-file-action" label="Save" description={TOOL_DESCRIPTIONS.saveProject} shortcut="Ctrl + S" onClick={onSaveProject}>
+              <PeakTipButton className={fileClass} label="Save"description={TOOL_DESCRIPTIONS.saveProject} shortcut="Ctrl + S" onClick={onSaveProject}>
                 <Save className="editor-file-action-icon" strokeWidth={1.9} aria-hidden="true" />
                 <span className="editor-file-action-text">Save</span>
               </PeakTipButton>
             ) : null}
             {!hasMatchingSavedFile && onSaveProjectAs ? (
-              <PeakTipButton className="editor-file-action" label="Save as…" description={TOOL_DESCRIPTIONS.saveProjectAs} shortcut="Ctrl + Shift + S" onClick={onSaveProjectAs}>
+              <PeakTipButton className={fileClass} label="Save as…" description={TOOL_DESCRIPTIONS.saveProjectAs} shortcut="Ctrl + Shift + S" onClick={onSaveProjectAs}>
                 <Save className="editor-file-action-icon" strokeWidth={1.9} aria-hidden="true" />
-                <span className="editor-file-action-text">Save as…</span>
+                <span className="editor-file-action-text">{tablet ? "Save" : "Save as…"}</span>
               </PeakTipButton>
             ) : null}
-            {onSaveAsGuide ? (
-              <PeakTipButton className="editor-file-action" label="Make a guide…" description={TOOL_DESCRIPTIONS.saveAsGuide} onClick={onSaveAsGuide}>
+            {/* On iPad the top bar only has room for Import, Save and Export. */}
+            {onSaveAsGuide && !tablet ? (
+              <PeakTipButton className={fileClass} label="Make a guide…" description={TOOL_DESCRIPTIONS.saveAsGuide} onClick={onSaveAsGuide}>
                 <BookOpen className="editor-file-action-icon" strokeWidth={1.9} aria-hidden="true" />
                 <span className="editor-file-action-text">Make a guide…</span>
               </PeakTipButton>
             ) : null}
-            <PeakTipButton className="editor-file-action" label="Export…" description={TOOL_DESCRIPTIONS.export} shortcut="Ctrl + E" data-toolbar-tool="Export" data-lesson-target="export" onClick={onExport}>
-              <ToolbarExportIcon className="editor-file-action-icon" />
-              <span className="editor-file-action-text">Export…</span>
-            </PeakTipButton>
+            {exportButton}
           </div>
         </div>
-        {leftTools ? <div className="editor-top-bar-tools editor-top-bar-tools--edit">{leftTools}</div> : null}
+        {leftTools ? (
+          <div className={`editor-top-bar-tools editor-top-bar-tools--edit${rightTools ? "" : " editor-top-bar-tools--whole"}`}>{leftTools}</div>
+        ) : null}
       </div>
 
-      <div className="editor-top-bar-title">
-        <EditorProjectTitle
-          projectName={projectName ?? DEFAULT_PROJECT_NAME}
-          onProjectNameChange={onProjectNameChange}
-        />
-      </div>
-
-      <div className="editor-mode-notch">
-        <EditorModeTabs toolbarMode={toolbarMode} onToolbarModeChange={onToolbarModeChange} />
-      </div>
+      <div className="editor-top-bar-title">{title}</div>
+      <div className="editor-mode-notch">{modeTabs}</div>
 
       <div className="editor-top-bar-right">
         {rightTools ? <div className="editor-top-bar-tools editor-top-bar-tools--modify">{rightTools}</div> : null}
+        {historyTools ? <div className="editor-top-bar-tools editor-top-bar-tools--history">{historyTools}</div> : null}
         <div className="editor-file-group" aria-label="Settings">
           <div className="toolbar-section-label">Settings</div>
           <div className="toolbar-section-tools">

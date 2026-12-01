@@ -147,6 +147,12 @@ export type DragState = {
   items: DragItem[];
   shadowsHidden?: boolean;
   shadowCasters?: THREE.Mesh[];
+  /** Where the pointer went down, and how far it must travel before the part starts to move. */
+  startClientX?: number;
+  startClientY?: number;
+  holdPx?: number;
+  /** True once the pointer has left that dead zone; a tap that never leaves it only selects. */
+  released?: boolean;
 };
 
 export type MarqueeState = {

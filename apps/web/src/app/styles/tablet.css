@@ -1,0 +1,1473 @@
+/*
+ * The iPad layout. Everything here sits under html[data-device="tablet"], which only the iPad
+ * app turns on (see lib/tabletLayout.ts), so Windows and the web version never change.
+ * Fingers need room: buttons are at least 44px, nothing depends on hover.
+ */
+
+/* ---------- Everywhere ---------- */
+
+[data-device="tablet"] {
+  --tablet-touch: 44px;
+  --tablet-touch-big: 52px;
+  /* The iPad app draws under the status bar and the home bar itself, so those strips take
+     Mintr's own colours, light or dark. The app sets the real sizes on <html> (followIpadSafeArea
+     in lib/ipadFiles.ts); env() is only the fallback. */
+  --tablet-safe-top: env(safe-area-inset-top, 0px);
+  --tablet-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --tablet-dock: 0px;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--peak-cream-light);
+}
+
+/* Fingers turn the view directly, so the view cube only takes room on iPad. */
+[data-device="tablet"] .view-cube {
+  display: none;
+}
+
+/* The 3D print / Laser cut switch takes the view cube's old corner, clear of the
+   Geometry / Sketch switch. The laser's name, when there is one, sits just under it. */
+[data-device="tablet"] .design-kind-bar {
+  top: 12px;
+  left: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+[data-device="tablet"] .design-kind-switch {
+  height: 40px;
+}
+
+/* The iPad app already fills the screen. */
+[data-device="tablet"] button[aria-label="Full screen"],
+[data-device="tablet"] button[aria-label="Exit full screen"] {
+  display: none;
+}
+
+/* ---------- Home ---------- */
+
+[data-device="tablet"] .dashboard-topbar {
+  padding: calc(10px + var(--tablet-safe-top)) 20px 10px;
+  gap: 12px 16px;
+}
+
+[data-device="tablet"] .dashboard-search {
+  height: var(--tablet-touch);
+}
+
+[data-device="tablet"] .dashboard-search input {
+  font-size: 17px; /* 16px or more keeps iPad from zooming in on the box */
+}
+
+[data-device="tablet"] .dashboard-primary,
+[data-device="tablet"] .dashboard-secondary,
+[data-device="tablet"] .dashboard-select,
+[data-device="tablet"] .dashboard-segmented {
+  height: var(--tablet-touch);
+}
+
+[data-device="tablet"] .dashboard-topbar-settings {
+  width: var(--tablet-touch);
+  height: var(--tablet-touch);
+}
+
+[data-device="tablet"] .dashboard-segmented {
+  grid-template-columns: var(--tablet-touch) var(--tablet-touch);
+}
+
+[data-device="tablet"] .project-menu-trigger {
+  min-width: var(--tablet-touch);
+  min-height: var(--tablet-touch);
+}
+
+/* Held sideways: four designs to a row. */
+[data-device="tablet"] .project-grid-home.project-grid-recents,
+[data-device="tablet"] .project-grid:not(.project-list):not(.project-grid-folders) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 22px 18px;
+}
+
+[data-device="tablet"] .project-grid-folders:not(.project-list) {
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+
+@media (orientation: portrait) {
+  /* Upright: brand and settings on top, then search across the width, then the two big
+     buttons side by side where a thumb lands on them. */
+  [data-device="tablet"] .dashboard-topbar {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  [data-device="tablet"] .dashboard-topbar-tools {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto auto;
+    grid-template-areas:
+      "search search search search"
+      "create open folder settings";
+    gap: 10px;
+  }
+
+  [data-device="tablet"] .dashboard-search {
+    grid-area: search;
+    max-width: none;
+  }
+
+  [data-device="tablet"] .dashboard-topbar-tools > .dashboard-primary {
+    grid-area: create;
+    height: var(--tablet-touch-big);
+    font-size: 17px;
+  }
+
+  [data-device="tablet"] .dashboard-topbar-tools > .dashboard-secondary:first-of-type {
+    grid-area: open;
+    height: var(--tablet-touch-big);
+    font-size: 17px;
+    color: var(--peak-charcoal);
+    background: color-mix(in srgb, var(--control-surface) 92%, transparent);
+    border: 1px solid color-mix(in srgb, var(--control-border) 80%, transparent);
+  }
+
+  [data-device="tablet"] .dashboard-topbar-tools > .dashboard-secondary:nth-of-type(2) {
+    grid-area: folder;
+    height: var(--tablet-touch-big);
+  }
+
+  [data-device="tablet"] .dashboard-topbar-tools > .dashboard-topbar-settings {
+    grid-area: settings;
+    align-self: center;
+  }
+
+  /* Keep the update bell beside settings rather than squeezing the buttons. */
+  [data-device="tablet"] .dashboard-topbar-tools > .dashboard-update {
+    position: absolute;
+    top: calc(12px + var(--tablet-safe-top));
+    right: 20px;
+  }
+
+  [data-device="tablet"] .dashboard-main {
+    padding: 22px 20px 48px;
+  }
+
+  [data-device="tablet"] .dashboard-section-header {
+    margin-bottom: 22px;
+  }
+
+  [data-device="tablet"] .project-grid-home.project-grid-recents,
+  [data-device="tablet"] .project-grid:not(.project-list):not(.project-grid-folders) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ---------- Editor: top bar ---------- */
+
+/* The bar grows by the status bar's height; its contents stay 72px tall underneath it. */
+[data-device="tablet"] {
+  --editor-toolbar-height: calc(72px + var(--tablet-safe-top));
+}
+
+[data-device="tablet"] .editor-top-bar {
+  /* Equal sides, so the name sits in the true middle. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding-top: var(--tablet-safe-top);
+}
+
+/* The Geometry / Sketch switch hangs from the middle of the design's name. Its place is measured
+   from the screen's edge, as the name's is, not from inside the bar's padding (which put it a
+   few pixels to the right of the name). */
+[data-device="tablet"] .editor-mode-notch {
+  grid-column: auto;
+  grid-row: auto;
+}
+
+[data-device="tablet"] .editor-top-bar-left,
+[data-device="tablet"] .editor-top-bar-title,
+[data-device="tablet"] .editor-top-bar-right {
+  height: 72px;
+  max-height: 72px;
+}
+
+[data-device="tablet"] .editor-top-bar-right .sketch-finish-toolbar {
+  height: 60px;
+  max-height: 60px;
+}
+
+/* Fingertip-sized buttons in the top bar and its menus. */
+[data-device="tablet"] .editor-top-bar .toolbar-icon,
+[data-device="tablet"] .editor-top-bar .editor-file-action {
+  width: var(--tablet-touch);
+  min-width: var(--tablet-touch);
+  height: var(--tablet-touch);
+}
+
+/* Finishing a sketch: Extrude keeps its name, the others show just their icon (press and hold
+   names them), so all of them fit beside History and Settings. */
+[data-device="tablet"] .editor-top-bar .editor-file-action.sketch-finish-action.primary {
+  width: auto;
+  padding: 0 12px;
+}
+
+[data-device="tablet"] .editor-top-bar .sketch-finish-action:not(.primary) .editor-file-action-text {
+  display: none;
+}
+
+[data-device="tablet"] .editor-top-bar-right > .editor-top-bar-tools--modify:has(.sketch-finish-toolbar) {
+  flex: 0 0 auto;
+}
+
+[data-device="tablet"] .toolbar-overflow-menu button {
+  min-height: var(--tablet-touch);
+}
+
+/* Middle of the top bar: Import · the design's name over the Geometry/Sketch switch · Export. */
+[data-device="tablet"] .editor-top-bar-title.has-file-sides {
+  gap: 14px;
+  max-width: none;
+  overflow: visible;
+}
+
+/* Every group in the top bar fits its 72px row, so none pokes up under the iPad's clock.
+   (Elsewhere these groups take the bar's height, which here includes the clock's strip.) */
+[data-device="tablet"] .editor-top-bar .editor-file-group {
+  height: 68px;
+  max-height: 68px;
+}
+
+[data-device="tablet"] .editor-top-bar-tools--history,
+[data-device="tablet"] .editor-top-bar-tools--history > .toolbar-overflow-cluster {
+  display: flex;
+  align-items: center;
+  height: 72px;
+}
+
+[data-device="tablet"] .editor-top-bar-tools--history .toolbar-section {
+  height: 68px;
+  max-height: 68px;
+  margin: 0;
+}
+
+[data-device="tablet"] .editor-top-bar .editor-file-group .editor-file-action.editor-side-file {
+  height: 50px;
+}
+
+[data-device="tablet"] .editor-top-bar .editor-file-action.editor-side-file {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 54px;
+  min-width: 54px;
+  height: 56px;
+  padding: 0;
+}
+
+/* A slimmer logo, so Import, Save and Export fit beside it on the smallest iPad. */
+[data-device="tablet"] .editor-top-bar-logo {
+  width: 64px;
+  min-width: 64px;
+  height: 68px;
+  max-height: 68px;
+}
+
+[data-device="tablet"] .editor-top-bar-logo .peakcad-logo {
+  width: 52px;
+  height: 52px;
+}
+
+[data-device="tablet"] .editor-side-file .editor-file-action-text {
+  display: block;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ---------- Editor: the tool dock ---------- */
+
+/* Held either way, the tools leave the top bar and float in one dock along the bottom, where
+   thumbs are, so nothing moves when the iPad turns. The top keeps Home, File, the name,
+   History and Settings. Upright the dock has two rows; sideways, one long row (below). */
+@media all {
+  [data-device="tablet"] {
+    --tablet-dock: calc(84px + var(--tablet-safe-bottom));
+  }
+
+  /* The strip behind the dock, which also fills the home-bar area. */
+  [data-device="tablet"] .editor-top-bar::after {
+    content: "";
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: -1;
+    height: var(--tablet-dock);
+    background: var(--peak-cream);
+    border-top: 1px solid color-mix(in srgb, var(--control-border-strong) 70%, transparent);
+  }
+
+  /* Two halves that meet in the middle, so the tools read as one bar. */
+  [data-device="tablet"] .editor-top-bar-tools--edit,
+  [data-device="tablet"] .editor-top-bar-tools--modify {
+    position: fixed;
+    bottom: calc(14px + var(--tablet-safe-bottom));
+    display: flex;
+    align-items: stretch;
+    height: 58px;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit {
+    left: 10px;
+    right: 50%;
+    justify-content: flex-end;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--modify {
+    left: 50%;
+    right: 10px;
+    justify-content: flex-start;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit > .toolbar-overflow-cluster,
+  [data-device="tablet"] .editor-top-bar-tools--modify > .toolbar-overflow-cluster {
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 2px;
+    padding: 0 8px;
+    background: var(--peak-cream-light);
+    border: 1px solid var(--control-border-strong);
+    box-shadow: 0 6px 18px rgba(4, 4, 4, 0.1);
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit > .toolbar-overflow-cluster {
+    border-right: 0;
+    border-radius: 18px 0 0 18px;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--modify > .toolbar-overflow-cluster {
+    border-left: 0;
+    border-radius: 0 18px 18px 0;
+  }
+
+  /* Usually the dock is one piece: every tool in a single bar, centred, with one "More tools". */
+  [data-device="tablet"] .editor-top-bar-tools--edit.editor-top-bar-tools--whole {
+    right: 10px;
+    justify-content: center;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--whole > .toolbar-overflow-cluster {
+    border-right: 1px solid var(--control-border-strong);
+    border-radius: 18px;
+  }
+
+  /* In a 3D design the dock has two rows, so every tool fits without a "More tools" menu. */
+  [data-device="tablet"]:has(.toolbar-dock-rows) {
+    --tablet-dock: calc(150px + var(--tablet-safe-bottom));
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit:has(> .toolbar-dock-rows) {
+    height: auto;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 10px;
+    background: var(--peak-cream-light);
+    border: 1px solid var(--control-border-strong);
+    border-radius: 18px;
+    box-shadow: 0 6px 18px rgba(4, 4, 4, 0.1);
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows > .toolbar-overflow-cluster {
+    justify-content: space-between;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+    height: 56px;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-section {
+    position: relative;
+    flex: 1 1 auto;
+    padding: 0 6px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-section-tools {
+    justify-content: space-evenly;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-section + .toolbar-section::before {
+    content: "";
+    position: absolute;
+    left: -2px;
+    top: 10px;
+    bottom: 6px;
+    width: 1px;
+    background: color-mix(in srgb, var(--control-border-strong) 80%, transparent);
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-section-label {
+    opacity: 0.75;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-overflow-menu {
+    top: auto;
+    bottom: calc(100% + 10px);
+  }
+
+  /* No boxes inside the dock: just the tools, a small name over each group, and a hairline between groups. */
+  [data-device="tablet"] .editor-top-bar-tools--edit .toolbar-section,
+  [data-device="tablet"] .editor-top-bar-tools--modify .toolbar-section {
+    position: relative;
+    padding: 0 6px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit .toolbar-section + .toolbar-section::before,
+  [data-device="tablet"] .editor-top-bar-tools--modify .toolbar-section + .toolbar-section::before,
+  [data-device="tablet"] .editor-top-bar-tools--modify > .toolbar-overflow-cluster > .toolbar-section:first-child::before {
+    content: "";
+    position: absolute;
+    left: -2px;
+    top: 10px;
+    bottom: 10px;
+    width: 1px;
+    background: color-mix(in srgb, var(--control-border-strong) 80%, transparent);
+  }
+
+  [data-device="tablet"] .editor-top-bar-tools--edit .toolbar-section-label,
+  [data-device="tablet"] .editor-top-bar-tools--modify .toolbar-section-label {
+    opacity: 0.75;
+  }
+
+  /* Menus from the dock open upward. */
+  [data-device="tablet"] .editor-top-bar-tools--edit .toolbar-overflow-menu,
+  [data-device="tablet"] .editor-top-bar-tools--modify .toolbar-overflow-menu {
+    top: auto;
+    bottom: calc(100% + 10px);
+  }
+
+  [data-device="tablet"] .editor-body {
+    bottom: var(--tablet-dock);
+  }
+
+  /* Tool cards and panels end above the dock and scroll inside when they are tall. */
+  [data-device="tablet"] .edge-modifier-panel:not(.toolbar-flow > *):not(.inspector-column-dock > *) {
+    bottom: calc(14px + var(--tablet-dock));
+    max-height: min(420px, calc(100vh - var(--editor-toolbar-height) - var(--tablet-dock) - 40px));
+  }
+
+  [data-device="tablet"] .inspector-column-dock > .edge-modifier-panel {
+    max-height: calc(100vh - var(--editor-toolbar-height) - var(--editor-viewport-toolbar-height) - var(--tablet-dock) - 48px);
+  }
+
+  [data-device="tablet"] .editor-toast {
+    bottom: calc(102px + var(--tablet-dock));
+  }
+
+  [data-device="tablet"] .top-action-panel {
+    max-height: calc(100vh - var(--editor-toolbar-height) - var(--tablet-dock) - 24px);
+  }
+}
+
+/* Sideways the screen is wide but short: the dock's two rows sit side by side as one long row,
+   which leaves the model more height. Each half gets room in proportion to its tools
+   (Clipboard and Combine: 11; Modify and Arrange: 13). */
+@media (orientation: landscape) {
+  [data-device="tablet"]:has(.toolbar-dock-rows) {
+    --tablet-dock: calc(84px + var(--tablet-safe-bottom));
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows {
+    flex-direction: row;
+    gap: 0;
+    padding: 0 8px;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows > .toolbar-overflow-cluster {
+    flex: 11 1 0;
+    width: auto;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows > .toolbar-overflow-cluster + .toolbar-overflow-cluster {
+    position: relative;
+    flex: 13 1 0;
+  }
+
+  [data-device="tablet"] .toolbar-dock-rows > .toolbar-overflow-cluster + .toolbar-overflow-cluster::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 6px;
+    width: 1px;
+    background: color-mix(in srgb, var(--control-border-strong) 80%, transparent);
+  }
+
+  /* In the one short row the little group names crowd the icons; the dividers already group them. */
+  [data-device="tablet"] .toolbar-dock-rows .toolbar-section-label {
+    display: none;
+  }
+}
+
+/* The part panel's name and buttons never get squashed by a long list below them. */
+[data-device="tablet"] .shape-inspector .shape-inspector-header {
+  flex-shrink: 0;
+}
+
+/* Tucked away, Shapes leaves no strip down the side: only a pull-out tab on the screen's edge,
+   the same size and place as the part panel's tab, so the design gets the full width. */
+[data-device="tablet"] .shape-rail.collapsed {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+[data-device="tablet"] .shape-rail.collapsed .shape-rail-expand {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 22px;
+  height: 72px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+}
+
+/* The part panel's tab, when the panel is hidden, sits on the edge too, not a strip's width in. */
+[data-device="tablet"] .shape-inspector-shell.collapsed {
+  right: 0;
+}
+
+/* Shapes never fades in on iPad. Its slide-in starts fully see-through, and Safari can leave it
+   stuck there when the bar comes back in the same moment it stops being hidden: an invisible
+   menu that still takes taps and adds shapes. Here it is simply there, or not. */
+[data-device="tablet"] .shape-rail,
+[data-device="tablet"] .shape-rail:not(.collapsed) {
+  animation: none;
+  opacity: 1;
+  filter: none;
+  transform: none;
+}
+
+/* Shapes (or Parts) open while the part panel is hidden: Shapes' own tab is the one tab, and
+   the part panel's tab waits until Shapes is tucked away. */
+[data-device="tablet"]:has(.shape-rail:not(.collapsed)) .shape-inspector-shell.collapsed {
+  display: none;
+}
+
+/* While a part is picked, the part panel's arrow is the only one on the right edge, open or
+   hidden; the Shapes arrow comes back once nothing is picked. */
+[data-device="tablet"]:has(.shape-inspector-shell) .shape-rail.collapsed,
+[data-device="tablet"]:has(.shape-inspector-shell.open) .shape-rail-collapse {
+  display: none;
+}
+
+/* The 3D view and the sketch page end where the dock begins (or at the bottom, held sideways). */
+[data-device="tablet"] .workplane-stage,
+[data-device="tablet"] .sketch-workspace-stage,
+[data-device="tablet"] .shapes-sidebar {
+  height: calc(100vh - var(--editor-toolbar-height) - var(--tablet-dock));
+}
+
+/* ---------- Editor: tool options in place of the dock ----------
+   Held either way, a tool's options (Fillet, Pad/Pocket, patterns…) take the bottom dock's strip
+   instead of covering the model (ToolbarFlow.tsx). The options run left to right in short
+   columns and slide sideways; the tool's name stays pinned on the left, Cancel and Apply on
+   the right. */
+
+[data-device="tablet"] .toolbar-flow.toolbar-flow--sheet {
+  position: fixed;
+  top: auto;
+  left: 10px;
+  right: 10px;
+  bottom: calc(14px + var(--tablet-safe-bottom));
+  width: auto;
+  height: 130px;
+  max-height: none;
+  padding: 8px 0 8px 12px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--peak-cream-light);
+  transform-origin: 50% 100%;
+  animation: tablet-sheet-in var(--motion-enter, 180ms) var(--motion-ease, ease-out);
+}
+
+[data-device="tablet"] .toolbar-flow.toolbar-flow--sheet.is-closing {
+  animation: tablet-sheet-out var(--motion-exit, 140ms) var(--motion-ease, ease-in) forwards;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet::before,
+[data-device="tablet"] .toolbar-flow--sheet::after {
+  display: none;
+}
+
+@keyframes tablet-sheet-in {
+  from { opacity: 0; transform: translateY(16px); }
+}
+
+@keyframes tablet-sheet-out {
+  to { opacity: 0; transform: translateY(16px); }
+}
+
+[data-device="tablet"] .toolbar-flow--sheet > .edge-modifier-panel {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px 18px;
+  height: 100%;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet > .edge-modifier-panel > * {
+  flex: 0 0 auto;
+  width: 220px;
+  max-height: 100%;
+  margin: 0;
+  overflow-y: auto;
+}
+
+/* The tool's name and close button: a column of its own, pinned on the left. */
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-header {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex-basis: 100%;
+  width: 176px;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  overflow: hidden;
+  padding: 2px 10px 2px 0;
+  background: var(--peak-cream-light);
+  border-right: 1px solid color-mix(in srgb, var(--control-border-strong) 70%, transparent);
+  /* A soft edge, so options sliding under it read as "there's more this way". */
+  box-shadow: 10px 0 12px -10px rgba(4, 4, 4, 0.35);
+}
+
+/* Texture's pictures run in one row, as wide as they need, rather than a tall grid. */
+[data-device="tablet"] .toolbar-flow--sheet > .edge-modifier-panel > :has(> .texture-gallery) {
+  width: auto;
+  overflow: visible;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet .texture-gallery {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: none;
+  grid-template-rows: 1fr;
+  grid-auto-columns: 74px;
+  gap: 6px;
+  height: 90px;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet .texture-gallery-tile {
+  min-height: 0;
+  height: 90px;
+  padding: 3px 4px;
+  gap: 3px;
+  font-size: 11px;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet .texture-gallery-picture {
+  width: 56px;
+  height: 56px;
+}
+
+/* The tool's short how-to, kept to what fits under its name. */
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-header span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* Cancel and Apply (or Create): stacked, pinned on the right, always in reach. A tool with a
+   second row of buttons (Pad/Pocket's "Another face") keeps that row in the sliding part. */
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-footer:not(:last-child) {
+  position: static;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+  width: 150px;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-footer:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  flex-basis: 100%;
+  width: 124px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--peak-cream-light);
+  border-left: 1px solid color-mix(in srgb, var(--control-border-strong) 70%, transparent);
+  /* Options fade out as they slide under Apply, so it's clear there is more to swipe to. */
+  box-shadow:
+    -34px 0 22px -12px var(--peak-cream-light),
+    -10px 0 12px -10px rgba(4, 4, 4, 0.35);
+}
+
+/* The main setting (Fillet's radius, Chamfer's size…) comes first, right after the tool's name,
+   so it's in view the moment the strip opens. */
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-header {
+  order: -3;
+}
+[data-device="tablet"] .toolbar-flow--sheet > .edge-modifier-panel > label.edge-modifier-field:first-of-type {
+  order: -2;
+}
+
+/* The "Box / Single object" card only repeats what's picked; there's no room for it here. */
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-target {
+  display: none;
+}
+
+/* One way to cancel: the Cancel button on the right. The X beside the name goes,
+   and so does the floating "Fillet | Cancel" chip over the model. */
+[data-device="tablet"] .toolbar-flow--sheet > .edge-modifier-panel:has(> .edge-modifier-footer button) > .edge-modifier-header > button {
+  display: none;
+}
+[data-device="tablet"]:has(.toolbar-flow--sheet) .active-tool-chip {
+  display: none;
+}
+
+/* While a tool's options are open, the part panel and the grid-size bar step aside:
+   they aren't needed mid-tool, and the model gets the room back. They return when it closes. */
+[data-device="tablet"]:has(.toolbar-flow--sheet) .shape-inspector-shell,
+[data-device="tablet"]:has(.toolbar-flow--sheet) .workplane-viewport-bar,
+[data-device="tablet"]:has(.sketch-face-prompt) .shape-inspector-shell,
+[data-device="tablet"]:has(.sketch-face-prompt) .workplane-viewport-bar {
+  display: none;
+}
+
+/* ---------- Sketch: the drawing tools live in the bottom dock ----------
+   Same place as Geometry's tools: the top row of the dock holds the drawing tools, the row
+   below holds Clipboard and Finish. The model keeps the top of the screen to itself. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) {
+  --tablet-dock: calc(150px + var(--tablet-safe-bottom));
+}
+
+/* One card behind both rows, drawn exactly where Geometry's dock card sits. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar::before {
+  content: "";
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(12px + var(--tablet-safe-bottom));
+  z-index: 0;
+  height: 130px;
+  background: var(--peak-cream-light);
+  border: 1px solid var(--control-border-strong);
+  border-radius: 18px;
+  box-shadow: 0 6px 18px rgba(4, 4, 4, 0.1);
+  pointer-events: none;
+}
+
+/* The sketch tools fill both rows, as icons with a small name over each group, like Geometry's:
+   Select, Draw and Change on top; Adjust (and Rules) below, beside Clipboard and Finish, which
+   keep the right end of the bottom row. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) {
+  --sketch-clipboard-w: 92px;
+  --sketch-finish-w: 184px;
+}
+
+[data-device="tablet"] .sketch-ribbon.sketch-ribbon--dock {
+  position: fixed;
+  top: auto;
+  left: 21px;
+  /* Finish owns the card's right end, both rows tall; the tools take everything left of it. */
+  right: calc(21px + var(--sketch-finish-w) + 8px);
+  bottom: calc(19px + var(--tablet-safe-bottom));
+  z-index: 31;
+  flex-wrap: wrap;
+  align-items: stretch;
+  align-content: flex-start;
+  justify-content: flex-start;
+  gap: 2px;
+  width: auto;
+  max-width: none;
+  height: 116px;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+  animation: none;
+  /* Only the tools take taps; the gaps let Clipboard and Finish, underneath, be reached. */
+  pointer-events: none;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: 0;
+  height: 56px;
+  padding: 0 4px;
+  pointer-events: auto;
+}
+
+/* The row break: everything from Adjust on drops to the bottom row. */
+[data-device="tablet"] .sketch-ribbon--dock::after {
+  content: "";
+  order: 1;
+  flex: 0 0 100%;
+  height: 0;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group:nth-child(n + 4) {
+  order: 2;
+}
+
+/* Room at the right of the bottom row for Clipboard. */
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group:last-child {
+  margin-right: calc(var(--sketch-clipboard-w) + 6px);
+}
+
+/* The first group of the bottom row starts at the card's edge: no divider before it. */
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group:nth-child(4)::before {
+  display: none;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group + .sketch-ribbon-group {
+  border-left: 0;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group + .sketch-ribbon-group::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 10px;
+  bottom: 6px;
+  width: 1px;
+  background: color-mix(in srgb, var(--control-border-strong) 80%, transparent);
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-group > span {
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 12px;
+  opacity: 0.75;
+  margin-top: 4px;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-tools {
+  flex-wrap: nowrap;
+  justify-content: space-evenly;
+  width: 100%;
+  gap: 2px;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-tools > .sketch-ribbon-tool {
+  justify-content: center;
+  /* As wide as Geometry's buttons where there's room; a little narrower on a small iPad. */
+  box-sizing: border-box;
+  flex: 1 1 33px;
+  width: auto;
+  min-width: 33px;
+  max-width: 44px;
+  height: 36px;
+  padding: 0;
+  color: var(--ink);
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-tools > .sketch-ribbon-tool svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* Icons only, as in Geometry; the name still shows on press and hold. A folded menu's
+   button and the menu itself keep their words. */
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-tools > .sketch-ribbon-tool:not(.sketch-ribbon-menu-button) > span {
+  display: none;
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-tools > .sketch-ribbon-menu-button {
+  width: auto;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
+/* Bottom row: Clipboard on the left, Finish on the right, inside the same card, with no boxes
+   of their own. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify {
+  bottom: calc(19px + var(--tablet-safe-bottom));
+  height: 56px;
+  z-index: 1;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit {
+  left: auto;
+  right: calc(21px + var(--sketch-finish-w) + 8px);
+  width: var(--sketch-clipboard-w);
+  justify-content: center;
+}
+
+/* Finish: one block at the right end, as tall as both rows. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify {
+  left: auto;
+  right: 21px;
+  width: var(--sketch-finish-w);
+  height: 116px;
+  justify-content: center;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit > .toolbar-overflow-cluster,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify > .toolbar-overflow-cluster,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .sketch-finish-toolbar {
+  flex: 1 1 auto;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Clipboard and Finish read as two more groups of the same row: a hairline before each,
+   the same small name on top, the same icon buttons beneath. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit::before,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 10px;
+  bottom: 6px;
+  width: 1px;
+  background: color-mix(in srgb, var(--control-border-strong) 80%, transparent);
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit .toolbar-section,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .sketch-finish-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+  width: 100%;
+  height: 56px;
+  max-height: 56px;
+  margin: 0;
+  padding: 0 6px;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit .toolbar-section::before,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify > .toolbar-overflow-cluster > .toolbar-section:first-child::before {
+  display: none;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit .toolbar-section-label,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .toolbar-section-label {
+  order: 0;
+  height: auto;
+  margin-top: 4px;
+  padding: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 12px;
+  text-shadow: none;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit .toolbar-section-tools,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .toolbar-section-tools {
+  order: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 2px;
+  width: 100%;
+  height: 36px;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--edit .toolbar-icon,
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action {
+  width: 40px;
+  min-width: 40px;
+  height: 36px;
+  min-height: 0;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* Inside Finish: Extrude across the top, big; Revolve, Sweep and Cancel in a row beneath. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .sketch-finish-toolbar {
+  height: 116px;
+  max-height: 116px;
+  padding: 0 4px 0 10px;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar-tools--modify .sketch-finish-toolbar .toolbar-section-tools {
+  flex-wrap: wrap;
+  align-content: space-between;
+  height: auto;
+  flex: 1 1 auto;
+  margin: 4px 0 6px;
+  row-gap: 6px;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action:not(.primary) {
+  flex: 1 1 0;
+  width: auto;
+  max-width: none;
+  height: 40px;
+}
+
+/* Extrude is the one button with a name: the main way out of a sketch, in Mintr's green. */
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action.primary {
+  flex: 1 0 100%;
+  justify-content: center;
+  height: 44px;
+  gap: 6px;
+  width: auto;
+  padding: 0 12px;
+  color: #06231a;
+  font-size: 13px;
+  font-weight: 800;
+  background: var(--mintr);
+  border-color: var(--mintr);
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action.primary svg {
+  width: 18px;
+  height: 18px;
+}
+
+[data-device="tablet"]:has(.sketch-ribbon--dock) .editor-top-bar .sketch-finish-action.cancel {
+  color: var(--danger-text);
+}
+
+/* Shapes opens as a row of choices just above the dock, clear of fingers and of the ribbon's edge. */
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-shapes {
+  position: fixed;
+  top: auto;
+  left: 10px;
+  right: 10px;
+  bottom: calc(var(--tablet-dock) + 8px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+}
+
+/* With the taller dock the sketch page is shorter sideways: the view buttons rise to stay
+   clear of the Snap Grid box below them. */
+[data-device="tablet"] .sketch-camera-controls {
+  top: clamp(12px, calc(100% - 352px), 173px);
+}
+
+/* Adjust and Rules, once folded into menus, open upward from the dock's right side. */
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-menu {
+  position: fixed;
+  top: auto;
+  right: 10px;
+  bottom: calc(var(--tablet-dock) + 8px);
+  max-height: calc(100vh - var(--tablet-dock) - var(--editor-toolbar-height, 96px) - 24px);
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-menu .sketch-ribbon-tool {
+  min-height: var(--tablet-touch, 44px);
+}
+
+[data-device="tablet"] .sketch-ribbon--dock .sketch-ribbon-shapes button {
+  min-height: var(--tablet-touch, 44px);
+  padding: 0 14px;
+}
+
+/* ---------- Bigger places to tap ----------
+   Fingers need about 44px. Where a button looks right smaller, an invisible margin around it
+   takes the tap; where there's room, the control itself grows a little. */
+[data-device="tablet"] .editor-mode-notch .editor-mode-tabs button::after,
+[data-device="tablet"] .toolbar-dock-rows .toolbar-icon::after,
+[data-device="tablet"] .editor-mode-tabs--focus button::after {
+  content: "";
+  position: absolute;
+  inset: -7px -1px;
+}
+[data-device="tablet"] .editor-mode-tabs--focus button::after {
+  inset: -13px -1px -10px;
+}
+/* The switches' own frames would clip that margin; let it reach past them. */
+[data-device="tablet"] .editor-mode-notch .editor-mode-tabs,
+[data-device="tablet"] .editor-mode-tabs--focus {
+  overflow: visible;
+}
+[data-device="tablet"] .toolbar-dock-rows .toolbar-icon {
+  position: relative;
+}
+[data-device="tablet"] .shape-inspector .inspector-header-icon {
+  min-width: 40px;
+  min-height: 40px;
+}
+[data-device="tablet"] .shape-inspector .range-value-control input,
+[data-device="tablet"] .shape-inspector .proportion-row > button,
+[data-device="tablet"] .shape-inspector .proportion-row input,
+[data-device="tablet"] .workplane-dimensions-field input,
+[data-device="tablet"] .snap-select {
+  min-height: 36px;
+}
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-check {
+  min-height: 36px;
+  align-items: center;
+}
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-check input {
+  width: 22px;
+  height: 22px;
+}
+
+/* "Where do you want to sketch?" sits low, just above the bottom strip, with the grid-size bar
+   out of its way (hidden above). */
+[data-device="tablet"] .sketch-revolve-prompt.sketch-face-prompt {
+  bottom: 12px;
+}
+
+[data-device="tablet"] .toolbar-flow--sheet .edge-modifier-footer button {
+  min-height: var(--tablet-touch);
+  justify-content: center;
+}
+
+/* ---------- Editor: a part's settings ---------- */
+
+/* A picked part's settings take the place of the Shapes and Parts bar on the right, at the
+   same spot, rather than opening a second panel beside it. */
+[data-device="tablet"] .shape-inspector-shell:not(.collapsed) {
+  right: 0;
+}
+
+/* Exactly as wide as the Shapes and Parts bar, so it reaches no further into the view. */
+[data-device="tablet"] .shape-inspector {
+  box-sizing: border-box;
+  width: var(--shape-sidebar-width);
+  min-width: var(--shape-sidebar-width);
+  max-width: var(--shape-sidebar-width);
+  padding-left: 10px;
+  padding-right: 10px;
+}
+/* On iPad a part's Steps sit lower down: just under Reduce File Size when the part has it,
+   otherwise at the end, so the size and shape settings come first. */
+[data-device="tablet"] .shape-inspector > .mesh-reduce {
+  order: 1;
+}
+[data-device="tablet"] .shape-inspector > .steps-card {
+  order: 2;
+}
+[data-device="tablet"] .shape-inspector > .mesh-reduce ~ * {
+  order: 3;
+}
+
+/* A step's Edit, Off and Remove buttons take a full line of their own under its name, and wrap,
+   so they stay inside the narrow panel instead of sticking out over the design. */
+[data-device="tablet"] .shape-inspector .steps-card,
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-list,
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-row {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-row {
+  grid-template-columns: 22px minmax(0, 1fr);
+}
+
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: left;
+}
+
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+}
+
+[data-device="tablet"] .shape-inspector .steps-card .csg-feature-actions > button {
+  flex: 1 1 auto;
+  min-height: 36px;
+}
+
+/* In that narrow panel the name gets its own line under the buttons, and the size readout stacks. */
+[data-device="tablet"] .shape-inspector .shape-inspector-header {
+  flex-wrap: wrap;
+}
+[data-device="tablet"] .shape-inspector .shape-inspector-title {
+  order: 3;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+[data-device="tablet"] .shape-inspector .shape-inspector-name {
+  width: 100%;
+  min-width: 0;
+}
+[data-device="tablet"] .shape-inspector .shape-measure-line {
+  align-self: stretch;
+  width: auto;
+  font-size: 0;
+}
+[data-device="tablet"] .shape-inspector .shape-measure-line > span {
+  display: block;
+  font-size: 11px;
+  white-space: normal;
+}
+[data-device="tablet"] .shape-inspector .property-card {
+  align-self: stretch;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+[data-device="tablet"] .shape-inspector .property-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-device="tablet"] .shape-inspector .proportion-row > button {
+  height: auto;
+  min-height: 32px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  line-height: 1.2;
+}
+[data-device="tablet"] .shape-inspector .shape-state-card {
+  padding-left: 8px;
+  padding-right: 8px;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-self: stretch;
+  width: auto;
+}
+/* Each square shrinks to its own half of the card, so Solid and Hole never overlap. */
+[data-device="tablet"] .shape-inspector .shape-state-card > button > svg {
+  width: 100%;
+  max-width: 56px;
+  height: auto;
+  aspect-ratio: 1;
+}
+[data-device="tablet"] .shape-inspector .proportion-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+/* Each number sits centred above a shorter slider: the box is easy to tap, the slider easy to drag. */
+[data-device="tablet"] .shape-inspector .range-property {
+  justify-items: center;
+  gap: 6px;
+}
+
+[data-device="tablet"] .shape-inspector .range-property-header {
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+
+[data-device="tablet"] .shape-inspector .range-property-name {
+  text-align: center;
+}
+
+[data-device="tablet"] .shape-inspector .range-value-control {
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--tablet-touch);
+  font-size: 17px;
+}
+
+[data-device="tablet"] .shape-inspector .range-value-control input {
+  width: 62px;
+  font-size: 17px;
+  text-align: center;
+}
+
+[data-device="tablet"] .shape-inspector .range-control {
+  width: 82%;
+}
+
+[data-device="tablet"] .shape-inspector .proportion-row {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* ---------- Mintr's number pad (lib/tabletNumberPad.ts) ----------
+   Opens in the bottom dock's space when a number box is tapped, in place of the iPad keyboard.
+   Left: the box's name and what is being typed. Right: two rows of keys. */
+.tablet-number-pad {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(12px + var(--tablet-safe-bottom, 0px));
+  z-index: 2147483000;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  height: 130px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  color: var(--ink);
+  background: var(--peak-cream-light);
+  border: 1px solid var(--control-border-strong);
+  border-radius: 18px;
+  box-shadow: 0 10px 28px rgba(4, 4, 4, 0.28);
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  animation: tablet-sheet-in var(--motion-enter, 180ms) var(--motion-ease, ease-out);
+}
+
+.tablet-number-pad-readout {
+  display: flex;
+  flex: 0 0 132px;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 10px 0 4px;
+  border-right: 1px solid color-mix(in srgb, var(--control-border-strong) 70%, transparent);
+}
+
+.tablet-number-pad-name {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tablet-number-pad-value {
+  overflow: hidden;
+  min-height: 34px;
+  padding: 2px 8px;
+  font: 800 24px/30px var(--font-peak-ui, system-ui), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: pre;
+  background: var(--control-surface-sunken);
+  border: 1px solid var(--mintr);
+  border-radius: 10px;
+}
+
+.tablet-number-pad-keys {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-rows: 1fr 1fr;
+  gap: 6px;
+}
+
+.tablet-number-pad-key {
+  min-width: 0;
+  padding: 0;
+  color: var(--ink);
+  font: 800 20px/1 var(--font-peak-ui, system-ui), system-ui, sans-serif;
+  background: var(--control-surface);
+  border: 1px solid var(--control-border-strong);
+  border-radius: 10px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tablet-number-pad-key:active {
+  background: var(--selected-surface);
+  color: var(--selected-text);
+}
+
+.tablet-number-pad-key.is-quiet {
+  font-size: 15px;
+  background: var(--control-surface-sunken);
+}
+
+.tablet-number-pad-key.is-wide {
+  grid-column: span 2;
+}
+
+.tablet-number-pad-key.is-done {
+  grid-column: span 3;
+  color: #06231a;
+  font-size: 16px;
+  background: var(--mintr);
+  border-color: var(--mintr);
+}
+
+/* ---------- Press and hold for help and menus (lib/touchContextMenu.ts) ----------
+   A press and hold does what a right-click does on a computer. iOS would otherwise start its own
+   callout or select the button's text under the finger, so buttons opt out of both. */
+
+[data-device="tablet"] :is(button, [role="button"], [role="tab"], [role="menuitem"], [role="treeitem"]) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The active tool chip lets taps through to the view; its Cancel button takes them. */
+[data-device="tablet"] .active-tool-chip .active-tool-chip-cancel {
+  pointer-events: auto;
+  min-height: 36px;
+  margin-left: 4px;
+  padding: 0 14px;
+  color: var(--peak-forest);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 800;
+  background: transparent;
+  border: 1px solid var(--peak-border);
+  border-radius: var(--radius-pill);
+  touch-action: manipulation;
+}
+
+/* Sage's pictures show a fingertip where Windows shows the mouse arrow (SagePictures.tsx). It
+   dips from its middle when it presses. */
+[data-device="tablet"] .sage-card-art .sage-finger {
+  fill: var(--mintr);
+  fill-opacity: 0.4;
+  stroke: var(--mintr);
+  stroke-width: 1.5;
+}
+
+[data-device="tablet"] .sage-card-art .sage-press {
+  transform-origin: center;
+}

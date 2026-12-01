@@ -5,6 +5,7 @@ import { gridfinityRecipeForShape } from "@/lib/gridfinity";
 import { buildRecipeSolid } from "@/lib/recipeBrep";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
+import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import type { Brep, BrepSolid } from "@/lib/brepKernel";
 
 const SIZE_EPS = 0.0005;
@@ -126,6 +127,8 @@ export function buildNativeShapeSolid(brep: Brep, shape: WorkplaneShape): ShapeB
   if (width <= SIZE_EPS || depth <= SIZE_EPS || height <= SIZE_EPS) {
     return { skip: "degenerate dimensions" };
   }
+  // A reshaped part is not its plain kind; its exact body comes from the Mintr engine.
+  if (shapeIsPlainUpright(shape) && reshapeFor(shape)) return { skip: "reshaped" };
 
   try {
     switch (shape.kind) {

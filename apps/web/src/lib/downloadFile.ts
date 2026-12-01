@@ -1,3 +1,5 @@
+import { shareFileOnIpad } from "@/lib/ipadFiles";
+
 export type DownloadResult = { mode: "browser" } | { mode: "folder"; path: string };
 
 export const DOWNLOAD_FOLDER_STORAGE_KEY = "sketchForge.downloadFolder";
@@ -6,6 +8,8 @@ const STATIC_EXPORT_BUILD = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
 
 function triggerBrowserDownload(filename: string, content: BlobPart, type: string) {
   const blob = content instanceof Blob ? content : new Blob([content], { type });
+  // In the iPad app the file goes to the share sheet (Save to Files and the rest) instead.
+  if (shareFileOnIpad(filename, blob)) return;
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

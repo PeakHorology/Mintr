@@ -1,8 +1,11 @@
 "use client";
 
 import { stlMegabytes } from "@/lib/laser/crystalFile";
-import { ChevronDown, ChevronUp, Copy, Split, X } from "lucide-react";
+import { numberInputMode } from "@/lib/numberKeyboard";
+import { ChevronDown, ChevronUp, Copy, Spline, Split, X } from "lucide-react";
 import { isLaserDesign } from "@/lib/laserMachine";
+import { canReshape } from "@/lib/shapeReshape";
+import { reshapeProperties } from "@/components/workplane/reshapeProperties";
 import { LASER_JOB_LABEL, type LaserJob } from "@/lib/laser/cutFile";
 import { useEffect, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { PartKindGlyph, StepKindGlyph, ToolbarChamferIcon, ToolbarCircularPatternIcon, ToolbarFilletIcon, ToolbarHideSelectedIcon, ToolbarHoleIcon, ToolbarLinearPatternIcon, ToolbarLockShapeIcon, ToolbarUnlockShapeIcon } from "@/components/icons";
@@ -75,14 +78,9 @@ import { PRO_VALUES_NOTE, shapeCarriesProValues } from "@/lib/proContent";
 import { uniformScalePatch } from "@/lib/uniformScale";
 import { fallbackSolidColor, MAX_SHAPE_SIDES, resizedShapeSize, shapeDepth, shapeWidth, coneBaseRadius, coneIsFreeRange, conePatchForFootprint, conePatchForRadii, conePatchForStandardMode, coneTopRadius, coneVisibleProfile } from "@/lib/workplaneShapes";
 import { findShapeInTree } from "@/lib/csgTree";
+import { useTouchText } from "@/lib/touchText";
 import { isConstructionShape } from "@/lib/holeFeature";
 import { patternFeatureLabel } from "@/lib/patternFeature";
-import {
-  shapeExportQualityHint,
-  shapeExportQualityHintInScene,
-  shapeExportQualityLabel,
-  shapeExportQualityTitle,
-} from "@/lib/stepQuality";
 import { resolveEditableSketchShape, sketchDimensionText } from "@/lib/sketch";
 import { DEFAULT_TEXT_FONT, textFontOptions } from "@/lib/textFonts";
 import { measureWorkplaneShape, type ShapeMeasure } from "@/lib/shapeMeasure";
@@ -109,7 +107,6 @@ import {
   MIN_SHAPE_SIZE,
   TYPED_DIMENSION_MAX_MM,
   MAX_SHAPE_NAME_LENGTH,
-  withNameProperty,
   ON_OFF,
   onOff,
   WALL_OPTIONS,
@@ -282,7 +279,6 @@ export function ShapeInspector({
   modelTreeLocked = false,
   onUpdateFeature,
   sceneShapes,
-  badgeShape = null,
   onEditPattern,
   onDissolvePattern,
   onEditEdgeTreatment,
@@ -399,7 +395,16 @@ export function ShapeInspector({
     }
     onUpdate(patch, options);
   };
-  const properties = withNameProperty(inspectTarget, updateInspectTarget, getShapeProperties(inspectTarget, updateInspectTarget, sceneShapes ?? [], workspace.printerKind));
+  // The name is typed in the header, so it is not repeated as a row.
+  const properties = (getShapeProperties(inspectTarget, updateInspectTarget, sceneShapes ?? [], workspace.printerKind));
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const commitName = () => {
+    if (nameDraft === null) return;
+    const name = nameDraft.replace(/\s+/g, " ").trim().slice(0, MAX_SHAPE_NAME_LENGTH);
+    setNameDraft(null);
+    // An empty name goes back to what it was.
+    if (name && name !== inspectTarget.name) updateInspectTarget({ name });
+  };
   // Mintr Pro values: the part's own, and the ones a part inside a group can use.
   const unitMm = lengthDisplayUnit(workspace).millimetersPerUnit;
   // A part inside nested groups can use the values of every group around it.
@@ -457,6 +462,14 @@ export function ShapeInspector({
     ? inspectTarget.groupedShapes.reduce((total, child) => total + (child.importedMesh?.triangleCount ?? 0), 0) || (inspectTarget.importedMesh?.triangleCount ?? 0)
     : (inspectTarget.importedMesh?.triangleCount ?? 0);
   const [propertiesOpen, setPropertiesOpen] = useState(true);
+  // Reshape stays folded on a plain part, so a beginner's card stays short; a reshaped part opens it.
+  const [reshapeOpen, setReshapeOpen] = useState(Boolean(inspectTarget.reshape));
+  // A part picked next opens the card if it is reshaped.
+  useEffect(() => {
+    setReshapeOpen(Boolean(inspectTarget.reshape));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectTarget.id]);
+  const reshapeRows = canReshape(inspectTarget) && !isLaserDesign(workspace) ? reshapeProperties(inspectTarget, updateInspectTarget) : [];
   const [colorOpen, setColorOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(true);
   const [stepDraft, setStepDraft] = useState<{ id: string; value: string } | null>(null);
@@ -496,6 +509,7 @@ export function ShapeInspector({
     inspectTarget.height,
     inspectTarget.importedMesh?.brepStep,
     inspectTarget.cadBrep,
+    inspectTarget.reshape,
   ]);
 
   const renderProperty = (property: ShapePropertyConfig) => {
@@ -559,21 +573,29 @@ export function ShapeInspector({
           <X size={22} strokeWidth={2.6} />
         </PeakTipButton>
         <div className="shape-inspector-title">
-        <strong>{feature ? `${shape.name} · ${inspectTarget.name}` : shape.name}</strong>
-        {(() => {
-          const rated = badgeShape && badgeShape.id === inspectTarget.id ? badgeShape : inspectTarget;
-          const quality = sceneShapes
-            ? shapeExportQualityHintInScene(rated, sceneShapes)
-            : shapeExportQualityHint(rated);
-          return (
-            <span
-              className={`cad-ready-badge${quality === "faceted" ? " cad-ready-badge--mesh" : ""}${quality === "pending" || quality === "unsupported" ? " cad-ready-badge--pending" : ""}`}
-              title={shapeExportQualityTitle(quality)}
-            >
-              {shapeExportQualityLabel(quality)}
-            </span>
-          );
-        })()}
+        {feature ? (
+          <strong>{`${shape.name} · ${inspectTarget.name}`}</strong>
+        ) : (
+          <input
+            className="shape-inspector-name"
+            aria-label="Part name"
+            title="Click to rename this part"
+            value={nameDraft ?? inspectTarget.name}
+            maxLength={MAX_SHAPE_NAME_LENGTH}
+            disabled={locked}
+            spellCheck={false}
+            onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onBlur={commitName}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") {
+                setNameDraft(null);
+                event.currentTarget.blur();
+              }
+            }}
+          />
+        )}
         </div>
         <div className="inspector-header-actions">
           <PeakTipButton
@@ -815,6 +837,15 @@ export function ShapeInspector({
       </div>
       ) : null}
 
+      {measure ? (
+        <p className="shape-measure-line" aria-label="Solid volume and area">
+          <span>{formatVolumeWithMilliliters(measure.volume, workspace.accuracy)}</span>
+          {" · "}
+          <span>Area {formatMeasurementNumber(measure.area, workspace.accuracy)} mm²</span>
+        </p>
+      ) : null}
+
+
       {isLaserDesign(workspace) && !inspectTarget.hole ? (
         <div className="laser-job-card">
           <div className="laser-job-choices" role="radiogroup" aria-label="What the laser does">
@@ -955,6 +986,7 @@ export function ShapeInspector({
                   Scale
                   <input
                     type="number"
+                    inputMode="decimal"
                     min={1}
                     max={1000}
                     step={1}
@@ -1092,16 +1124,6 @@ export function ShapeInspector({
         </div>
       ) : null}
 
-      {measure ? (
-        <div className="mesh-reduce" aria-label="Solid volume and area">
-          <p className="mesh-reduce-count">
-            {formatVolumeWithMilliliters(measure.volume, workspace.accuracy)}
-            {" · "}
-            Area {formatMeasurementNumber(measure.area, workspace.accuracy)} mm²
-          </p>
-        </div>
-      ) : null}
-
       {canSeparateParts && onSeparateParts ? (
         <button className="inspector-action-button" type="button" disabled={locked} onClick={onSeparateParts}>
           <Split size={17} strokeWidth={2.5} />
@@ -1130,6 +1152,7 @@ export function ShapeInspector({
         </PeakTipButton>
       ) : null}
 
+      {detailProperties.length + patternRows.length + placeRows.length > 0 ? (
       <div className="property-card">
         <button
           className="property-card-header"
@@ -1151,6 +1174,42 @@ export function ShapeInspector({
           </div>
         ) : null}
       </div>
+      ) : null}
+
+      {reshapeRows.length > 0 ? (
+        <div className={`property-card reshape-card${inspectTarget.reshape ? " reshape-card--active" : ""}`}>
+          <button
+            className="property-card-header"
+            type="button"
+            aria-expanded={reshapeOpen}
+            aria-controls={`reshape-${inspectTarget.id}`}
+            data-sage-key="reshape"
+            onClick={() => setReshapeOpen((open) => !open)}
+          >
+            <span className="reshape-card-title">
+              <Spline size={18} strokeWidth={2.4} aria-hidden="true" />
+              Reshape
+              {inspectTarget.reshape ? <span className="reshape-card-badge">On</span> : null}
+            </span>
+            <ChevronUp className={reshapeOpen ? "" : "collapsed"} size={25} strokeWidth={2.8} />
+          </button>
+          {reshapeOpen ? (
+            <div className="property-list" id={`reshape-${inspectTarget.id}`}>
+              {reshapeRows.map(renderProperty)}
+              {inspectTarget.reshape ? (
+                <button
+                  className="inspector-action-button reshape-plain-button"
+                  type="button"
+                  disabled={locked}
+                  onClick={() => updateInspectTarget({ reshape: undefined })}
+                >
+                  Back to plain
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {dimensionDialog ? (
         <InlineValueDialog
@@ -1374,7 +1433,7 @@ function RangeProperty({
           <input
             ref={inputRef}
             type="text"
-            inputMode={onExpression ? "text" : "decimal"}
+            inputMode={numberInputMode(Boolean(onExpression))}
             value={editing ? draft : formatPropertyNumber(controlValue, accuracy, controlStep)}
             disabled={disabled}
             title={expression ? `= ${expression}` : undefined}
@@ -1450,6 +1509,7 @@ function SmoothCard({
   renderProperty: (property: ShapePropertyConfig) => ReactNode;
 }) {
   const unit = lengthDisplayUnit(workspace);
+  const touchCopy = useTouchText();
   const size = (mm: number) => formatMeasurementNumber(millimetersToDisplay(mm, workspace), workspace.accuracy);
   const settings: ShapePropertyConfig[] = [
     {
@@ -1509,9 +1569,12 @@ function SmoothCard({
         <>
           <p className="smooth-card-hint">
             {controls.pickingFace
-              ? "Click a flat face of the part to keep it exactly as it is, or a kept face to free it. Esc cancels."
+              ? touchCopy("Click a flat face of the part to keep it exactly as it is, or a kept face to free it. Esc cancels.")
               : controls.selectedCount === 0
-                ? "Click a point, Shift-click several, or Alt-drag a box around them, then drag. Hold Shift while dragging to keep to one direction."
+                ? touchCopy(
+                  "Click a point, Shift-click several, or Alt-drag a box around them, then drag. Hold Shift while dragging to keep to one direction.",
+                  "Tap points to pick them, then drag. Tap empty space to start again.",
+                )
                 : `${controls.selectedCount} ${controls.selectedCount === 1 ? "point" : "points"} selected. Drag to pull, or type where ${controls.selectedCount === 1 ? "it goes" : "their middle goes"}.`}
           </p>
           {renderProperty({
@@ -1521,7 +1584,7 @@ function SmoothCard({
             options: ["Free", "In and out"],
             hint: controls.dragInOut
               ? "Points move straight out of the surface or push in."
-              : "Points move freely. Hold Ctrl while dragging to pull straight in and out.",
+              : touchCopy("Points move freely. Hold Ctrl while dragging to pull straight in and out.", "Points move freely."),
             onChange: (value) => controls.onDragInOutChange(value === "In and out"),
           })}
           {center
