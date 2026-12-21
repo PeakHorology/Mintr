@@ -686,19 +686,28 @@ async function handleMessage(message) {
   }
 }
 
+// On Windows, Electron swaps process.stdin for one that has already ended, so Mintr.exe --mcp quit
+// before the assistant could say hello. The real pipe is still there as file descriptor 0.
+function assistantInput() {
+  const windowedApp = process.platform === "win32" && process.versions.electron && !process.env.ELECTRON_RUN_AS_NODE;
+  return windowedApp ? fs.createReadStream("", { fd: 0, autoClose: false }) : process.stdin;
+}
+
 let buffer = "";
-process.stdin.setEncoding("utf8");
+const input = assistantInput();
+input.setEncoding("utf8");
 // When the MCP client (Claude Desktop, Cursor, a script) exits, it closes our
 // stdin. Without this the --mcp process lingered as a headless Mintr forever.
 const exitOnClientGone = () => {
   setTimeout(() => process.exit(0), 50).unref();
 };
-process.stdin.on("end", exitOnClientGone);
-process.stdin.on("close", exitOnClientGone);
+input.on("end", exitOnClientGone);
+input.on("close", exitOnClientGone);
+input.on("error", exitOnClientGone);
 process.stdout.on("error", (error) => {
   if (error && error.code === "EPIPE") exitOnClientGone();
 });
-process.stdin.on("data", (chunk) => {
+input.on("data", (chunk) => {
   buffer += chunk;
   const lines = buffer.split(/\r?\n/);
   buffer = lines.pop() || "";

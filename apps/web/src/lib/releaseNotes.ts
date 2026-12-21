@@ -58,6 +58,7 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
       "Exporting a big scan as an STL is quicker and uses far less memory.",
       featured("In Mintr Pro, check Share across parts beside the same Value on two or more parts. Change it once and the parts resize together."),
       featured("On desktop, connected AI assistants can draft editable parts, show you the result from seven angles and check for blocked holes and overlapping parts before applying changes."),
+      "Fixed: on Windows, Claude, Codex and other AI assistants can now connect using the setup in Settings.",
       "Fixed: if Mintr has to recover from a crash, your open locked folders stay open instead of asking for the password again.",
       "Fixed: undo on a very big design keeps its imported parts after saving, instead of some steps coming back empty.",
       "Fixed: closing Mintr now waits for your last changes to save, and asks you if they can't be saved.",
