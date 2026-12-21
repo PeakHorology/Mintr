@@ -1,7 +1,8 @@
 import type { WorkplaneShape } from "@/types/sketchforge";
 import { isEvaluatedCsgBody } from "@/lib/csgTree";
 import { NATIVE_FACETED_KINDS, shapeSupportsExactNativeBrep } from "@/lib/shapeBrep";
-import { aabbsOverlap, worldAabb } from "@/lib/shapeBounds";
+import { aabbsOverlap } from "@/lib/shapeBounds";
+import { reachAabb } from "@/lib/shapeReach";
 import { importedMeshHasExactSource } from "@/lib/importedBrepSource";
 
 export type ShapeExportQualityHint =
@@ -99,8 +100,8 @@ function facetedLooseCutters(shapes: WorkplaneShape[]): WorkplaneShape[] {
 function facetedCuttersReaching(shape: WorkplaneShape, cutters: WorkplaneShape[]): WorkplaneShape[] {
   // An evaluated body already carries its cuts, and the writer does not re-cut it.
   if (cutters.length === 0 || isEvaluatedCsgBody(shape)) return [];
-  const box = worldAabb(shape);
-  return cutters.filter((cutter) => aabbsOverlap(box, worldAabb(cutter)));
+  const box = reachAabb(shape);
+  return cutters.filter((cutter) => aabbsOverlap(box, reachAabb(cutter)));
 }
 
 /**

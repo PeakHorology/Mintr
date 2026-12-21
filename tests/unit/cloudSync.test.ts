@@ -7,6 +7,8 @@ import {
   otherDeviceCopyName,
   runCloudSync,
   saveCloudSyncState,
+  cloudCopyId,
+  projectListHolds,
   uniqueCloudFileName,
   type ApplyMode,
   type CloudEntry,
@@ -17,6 +19,9 @@ import {
 } from "@/lib/cloudSync";
 
 type Design = { id: string; name: string; revision: number; body: string };
+
+/** A leftover version the app itself can't get at yet. */
+const UNREADABLE = "unreadable";
 
 /** Pretend iCloud Drive folder, shared by every pretend device. */
 class FakeCloud {
@@ -39,7 +44,8 @@ class FakeCloud {
       read: async ({ name }) => {
         const file = this.find(name);
         if (!file) throw new Error("missing");
-        return { text: file.text, modified: file.modified, conflicts: [...file.leftovers] };
+        // Like the app: a leftover that can't be read is left out, and each is named by its contents.
+        return { text: file.text, modified: file.modified, conflicts: file.leftovers.filter((text) => text !== UNREADABLE).map((text) => ({ id: `v:${text}`, text })) };
       },
       write: async ({ name, text, ifModified }) => {
         const file = this.find(name);
@@ -50,9 +56,9 @@ class FakeCloud {
         this.files.set(this.key(name) ?? name, { text, modified, leftovers: file?.leftovers ?? [] });
         return { modified, size: text.length };
       },
-      resolveConflicts: async ({ name }) => {
+      resolveConflicts: async ({ name, ids }) => {
         const file = this.find(name);
-        if (file) file.leftovers = [];
+        if (file) file.leftovers = file.leftovers.filter((text) => !ids.includes(`v:${text}`));
       },
     };
   }
@@ -325,6 +331,111 @@ describe("iCloud sync between the iPad and the Mac", () => {
     ipad.edit("p1", "changed on ipad");
     await ipad.sync();
     expect((await mac.sync()).added).toEqual(["Bracket"]);
+  });
+});
+
+describe("iCloud sync never loses a version it couldn't keep", () => {
+  const seeded = async () => {
+    const all = pair();
+    all.ipad.add("p1", "Bracket");
+    await all.ipad.sync();
+    await all.mac.sync();
+    return all;
+  };
+  const version = (body: string) => JSON.stringify({ id: "p1", name: "Bracket", revision: 99, body });
+  const copyOf = (device: FakeDevice, body: string) => [...device.designs.values()].filter((design) => design.body === body);
+
+  it("leaves a changed file it can't read alone, then keeps both once it can", async () => {
+    const { cloud, mac } = await seeded();
+    const file = cloud.files.get("Bracket.mintr")!;
+    // Locked on the other device: its password isn't known here yet.
+    cloud.files.set("Bracket.mintr", { ...file, text: `locked:${version("ipad change")}`, modified: file.modified + 1 });
+    mac.edit("p1", "mac change");
+    const before = { ...cloud.files.get("Bracket.mintr")! };
+    for (let run = 0; run < 2; run += 1) {
+      const report = await mac.sync();
+      expect(report.skipped).toEqual(["Bracket.mintr"]);
+      expect(report.uploaded).toEqual([]);
+      expect(cloud.files.get("Bracket.mintr")).toEqual(before);
+    }
+    const host = mac.host();
+    const { report } = await runCloudSync(cloud.plugin(), { ...host, read: (text) => host.read(text.replace(/^locked:/, "")) }, mac.state);
+    expect(report.keptBoth).toEqual(["Bracket"]);
+    expect(copyOf(mac, "ipad change")).toHaveLength(1);
+    expect(cloud.design("Bracket.mintr")?.body).toBe("mac change");
+  });
+
+  it("leaves an unreadable file alone when it arrives just before the write", async () => {
+    const { cloud, mac } = await seeded();
+    mac.edit("p1", "mac change");
+    const plugin = cloud.plugin();
+    const { report } = await runCloudSync({
+      ...plugin,
+      list: async () => {
+        const listing = await plugin.list();
+        const file = cloud.files.get("Bracket.mintr")!;
+        cloud.files.set("Bracket.mintr", { ...file, text: "locked", modified: file.modified + 1 });
+        return listing;
+      },
+    }, mac.host(), mac.state);
+    expect(report.uploaded).toEqual([]);
+    expect(cloud.files.get("Bracket.mintr")?.text).toBe("locked");
+  });
+
+  it("doesn't write over the other version when its copy couldn't be saved", async () => {
+    for (const fail of [async () => null, async () => { throw new Error("storage is full"); }]) {
+      const { cloud, ipad, mac } = await seeded();
+      ipad.edit("p1", "ipad change");
+      await ipad.sync();
+      mac.edit("p1", "mac change");
+      const { state, report } = await runCloudSync(cloud.plugin(), { ...mac.host(), apply: fail }, mac.state);
+      expect(report.keptBoth).toEqual([]);
+      expect(report.uploaded).toEqual([]);
+      expect(cloud.design("Bracket.mintr")?.body).toBe("ipad change");
+      mac.state = state;
+      expect((await mac.sync()).keptBoth).toEqual(["Bracket"]);
+      expect(copyOf(mac, "ipad change")).toHaveLength(1);
+      expect(cloud.design("Bracket.mintr")?.body).toBe("mac change");
+    }
+  });
+
+  it("clears only the leftover versions it saved", async () => {
+    const { cloud, mac } = await seeded();
+    const file = cloud.files.get("Bracket.mintr")!;
+    file.leftovers.push(version("lost edit"), "locked", UNREADABLE);
+    expect((await mac.sync()).keptBoth).toEqual(["Bracket"]);
+    expect(file.leftovers).toEqual(["locked", UNREADABLE]);
+    // Still there next time, and the saved one isn't copied again.
+    expect((await mac.sync()).keptBoth).toEqual([]);
+    expect(file.leftovers).toEqual(["locked", UNREADABLE]);
+    expect(copyOf(mac, "lost edit")).toHaveLength(1);
+  });
+
+  it("keeps a leftover version whose copy couldn't be saved, and one that arrives meanwhile", async () => {
+    const { cloud, mac } = await seeded();
+    const file = cloud.files.get("Bracket.mintr")!;
+    file.leftovers.push(version("lost edit"));
+    await runCloudSync(cloud.plugin(), { ...mac.host(), apply: async () => null }, mac.state);
+    expect(file.leftovers).toHaveLength(1);
+
+    const host = mac.host();
+    await runCloudSync(cloud.plugin(), {
+      ...host,
+      apply: async (design, mode) => {
+        file.leftovers.push(version("arrived late"));
+        return host.apply(design, mode);
+      },
+    }, mac.state);
+    expect(file.leftovers).toEqual([version("arrived late")]);
+  });
+
+  it("gives the same version the same copy id, and knows when a design is in the saved list", () => {
+    expect(cloudCopyId("p1", 99)).toBe(cloudCopyId("p1", 99));
+    expect(cloudCopyId("p1", 99)).not.toBe(cloudCopyId("p1", 100));
+    expect(projectListHolds(JSON.stringify([{ id: "p1" }]), "p1")).toBe(true);
+    expect(projectListHolds(JSON.stringify([{ id: "p1-other-99" }]), "p1")).toBe(false);
+    expect(projectListHolds(null, "p1")).toBe(false);
+    expect(projectListHolds("{broken", "p1")).toBe(false);
   });
 });
 

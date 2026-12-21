@@ -111,17 +111,61 @@ function facetNormals(
   return written ? out : null;
 }
 
-function creaseShade(positions: ArrayLike<number>, normals: ArrayLike<number>, vertexCount: number) {
-  const groups = new Map<string, number[]>();
+/** Same as `a === b`, except NaN matches NaN (a text key wrote both as "NaN"). */
+function sameKey(a: number, b: number) {
+  return a === b || (a !== a && b !== b);
+}
+
+/**
+ * Corners at one rounded position, each list in ascending corner order. A text key per corner
+ * (six million on a big scan) took seconds and hundreds of MB; this open-addressed table of corner
+ * numbers groups the same corners the same way.
+ */
+function cornerGroups(positions: ArrayLike<number>, vertexCount: number) {
+  const qx = new Float64Array(vertexCount);
+  const qy = new Float64Array(vertexCount);
+  const qz = new Float64Array(vertexCount);
   for (let vertex = 0; vertex < vertexCount; vertex += 1) {
-    const key = `${Math.round(positions[vertex * 3] * POSITION_SCALE)},${Math.round(positions[vertex * 3 + 1] * POSITION_SCALE)},${Math.round(positions[vertex * 3 + 2] * POSITION_SCALE)}`;
-    const list = groups.get(key);
-    if (list) list.push(vertex);
-    else groups.set(key, [vertex]);
+    // `+ 0` turns -0 into 0, as a text key did.
+    qx[vertex] = Math.round(positions[vertex * 3] * POSITION_SCALE) + 0;
+    qy[vertex] = Math.round(positions[vertex * 3 + 1] * POSITION_SCALE) + 0;
+    qz[vertex] = Math.round(positions[vertex * 3 + 2] * POSITION_SCALE) + 0;
   }
+  let size = 1;
+  while (size < vertexCount * 2) size <<= 1;
+  const mask = size - 1;
+  const slotHead = new Int32Array(size).fill(-1);
+  const next = new Int32Array(vertexCount).fill(-1);
+  // Last corner first, so each list reads in ascending order.
+  for (let vertex = vertexCount - 1; vertex >= 0; vertex -= 1) {
+    const x = qx[vertex];
+    const y = qy[vertex];
+    const z = qz[vertex];
+    let hash = Math.imul((x | 0) ^ ((x / 4294967296) | 0), 73856093);
+    hash ^= Math.imul((y | 0) ^ ((y / 4294967296) | 0), 19349663);
+    hash ^= Math.imul((z | 0) ^ ((z / 4294967296) | 0), 83492791);
+    let slot = (hash ^ (hash >>> 15)) & mask;
+    for (;;) {
+      const head = slotHead[slot];
+      if (head < 0) break;
+      if (sameKey(qx[head], x) && sameKey(qy[head], y) && sameKey(qz[head], z)) break;
+      slot = (slot + 1) & mask;
+    }
+    next[vertex] = slotHead[slot];
+    slotHead[slot] = vertex;
+  }
+  return { slotHead, next };
+}
+
+function creaseShade(positions: ArrayLike<number>, normals: ArrayLike<number>, vertexCount: number) {
+  const { slotHead, next } = cornerGroups(positions, vertexCount);
+  const members: number[] = [];
 
   const out = new Float32Array(vertexCount * 3);
-  for (const members of groups.values()) {
+  for (let slot = 0; slot < slotHead.length; slot += 1) {
+    if (slotHead[slot] < 0) continue;
+    members.length = 0;
+    for (let vertex = slotHead[slot]; vertex >= 0; vertex = next[vertex]) members.push(vertex);
     const clusters: Array<{ x: number; y: number; z: number; verts: number[] }> = [];
     for (const vertex of members) {
       const x = normals[vertex * 3];

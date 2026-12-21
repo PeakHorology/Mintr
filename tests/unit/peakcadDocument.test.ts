@@ -4,6 +4,7 @@ import {
   parsePeakcadDocument,
   peakcadFilename,
   peakcadNamesMatch,
+  peakcadSaveAttempts,
   serializePeakcadDocument,
 } from "@/lib/peakcadDocument";
 import { editorHistoryEntry, expandHistoryShapes, hydrateEditorHistoryState } from "@/lib/editorHistory";
@@ -251,9 +252,9 @@ describe("peakcad document", () => {
     });
 
     const text = serializePeakcadDocument(document);
-    // The shape itself plus one history copy; the other two entries point back.
-    expect(text.split("1499.5").length - 1).toBe(2);
-    expect(text).toContain('"sameAs":"0/import-1"');
+    // Written once, with the part itself; every history entry points at it.
+    expect(text.split("1499.5").length - 1).toBe(1);
+    expect(text).toContain('"sameAs":"live/import-1"');
 
     const parsed = parsePeakcadDocument(text);
     for (const index of [0, 1, 2]) {
@@ -264,6 +265,73 @@ describe("peakcad document", () => {
     }
     expect(parsed.history?.[2]?.shapes[0]?.rotation).toBe(45);
     expect(hydrateEditorHistoryState(parsed.shapes, parsed.history, parsed.historyIndex).entries).toHaveLength(3);
+  });
+
+  it("keeps a full history copy when the part's mesh has changed since", () => {
+    const before = Array.from({ length: 900 }, (_, i) => i * 0.25);
+    const after = before.map((value) => value + 1000);
+    const mesh = (positions: number[]) => ({ positions, baseWidth: 1, baseDepth: 1, baseHeight: 1, triangleCount: 100, sourceFormat: "stl" as const });
+    const original = box({ id: "scan", kind: "mesh", importedMesh: mesh(before) });
+    const edited = { ...original, importedMesh: mesh(after) };
+    const text = serializePeakcadDocument(buildPeakcadDocument({
+      project: { id: "scan", name: "Scan", createdAt: 1, updatedAt: 2, accent: "gold", shapes: 1 },
+      shapes: [edited],
+      history: [editorHistoryEntry([original], [], "Imported"), editorHistoryEntry([edited], [], "Edited")],
+      historyIndex: 1,
+    }));
+    expect(text).toContain('"sameAs":"live/scan"');
+    const parsed = parsePeakcadDocument(text);
+    expect(parsed.history?.[0]?.meshVault?.scan?.positions[899]).toBe(before[899]);
+    expect(parsed.history?.[1]?.meshVault?.scan?.positions[899]).toBe(after[899]);
+    // The restored step shares the part's corners instead of holding a second copy.
+    expect(parsed.history?.[1]?.meshVault?.scan?.positions).toBe(parsed.shapes[0]?.importedMesh?.positions);
+  });
+
+  it("finds a reopened design's history mesh by its numbers when it is a separate copy", () => {
+    const positions = Array.from({ length: 900 }, (_, i) => i * 0.5);
+    const shape = box({ id: "scan", kind: "mesh", importedMesh: { positions, baseWidth: 1, baseDepth: 1, baseHeight: 1, triangleCount: 100, sourceFormat: "stl" } });
+    const copy = { ...shape, importedMesh: { ...shape.importedMesh!, positions: positions.slice() } };
+    const text = serializePeakcadDocument(buildPeakcadDocument({
+      project: { id: "scan", name: "Scan", createdAt: 1, updatedAt: 2, accent: "gold", shapes: 1 },
+      shapes: [shape],
+      history: [editorHistoryEntry([copy], [], "Imported")],
+      historyIndex: 0,
+    }));
+    expect(text.split("449.5").length - 1).toBe(1);
+    expect(parsePeakcadDocument(text).history?.[0]?.meshVault?.scan?.positions).toHaveLength(900);
+  });
+
+  it("keeps every undo step's mesh right when a big save drops the oldest steps", () => {
+    const mesh = (offset: number) => ({
+      positions: Array.from({ length: 900 }, (_, i) => i * 0.25 + offset),
+      baseWidth: 1, baseDepth: 1, baseHeight: 1, triangleCount: 100, sourceFormat: "stl" as const,
+    });
+    const first = box({ id: "scan", kind: "mesh", importedMesh: mesh(0) });
+    const second = { ...first, importedMesh: mesh(1000) };
+    const now = { ...first, importedMesh: mesh(2000) };
+    const steps = [first, first, first, second, second, now].map((shape, index) => editorHistoryEntry([shape], [], `Step ${index}`));
+    // The app builds the document (writing each mesh once, with pointers by step number) and
+    // then saves it, which drops the oldest steps when the file is too big.
+    const built = buildPeakcadDocument({
+      project: { id: "scan", name: "Scan", createdAt: 1, updatedAt: 2, accent: "gold", shapes: 1 },
+      shapes: [now],
+      history: steps,
+      historyIndex: steps.length - 1,
+    });
+    const expected = [0, 0, 0, 1000, 1000, 2000];
+    let trimmed = 0;
+    for (const attempt of peakcadSaveAttempts(built)) {
+      if (!attempt.history) continue;
+      const parsed = parsePeakcadDocument(serializePeakcadDocument(attempt));
+      const dropped = steps.length - (parsed.history?.length ?? 0);
+      if (dropped > 0) trimmed += 1;
+      parsed.history?.forEach((entry, index) => {
+        const positions = entry.meshVault?.scan?.positions;
+        expect(positions, `step ${index + dropped} after dropping ${dropped}`).toHaveLength(900);
+        expect(positions?.[0]).toBe(expected[index + dropped]);
+      });
+    }
+    expect(trimmed).toBeGreaterThan(1);
   });
 
   it("opens a file that Notepad re-saved with a UTF-8 BOM", () => {

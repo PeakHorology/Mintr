@@ -4,7 +4,6 @@ import { createBooleanTextGeometry, reshapedShapeGeometry } from "@/lib/editorSh
 import { meshCreaseEdges } from "@/lib/meshCreaseEdges";
 import { shapeFromSketchRevolve } from "@/lib/sketchRevolve";
 import { createGearGeometry } from "@/lib/gearMesh";
-import { gearSpecKey } from "@/lib/gearProfile";
 import { isConstantRadiusRoundKind, isRoundMeasureKind } from "@/lib/rulerAlignment";
 import { clipPolylineToSurface, indexMeshSurface, SURFACE_LINE_TOLERANCE } from "@/lib/clipEdgesToMesh";
 import {
@@ -16,6 +15,8 @@ import {
   shapeTessellationFingerprint,
 } from "@/lib/displayTessellation";
 import { displayTriangleCount } from "@/lib/displayTriangleCount";
+import { meshSurfaceKey, textContentKey } from "@/lib/meshContentHash";
+import { preparePickIndex } from "@/components/viewport/meshPick";
 import { shadeDisplayNormals } from "@/lib/meshShade";
 import { LASER_JOB_COLOR } from "@/lib/laser/cutFile";
 import { hasUsableCsgResultMesh, viewportCadDisplayEdges, viewportGroupChildren } from "@/lib/csgTree";
@@ -695,7 +696,7 @@ export function addMesh(
         prepared = existing;
       } else if (!existing) {
         prepared.userData.cached = true;
-        patternPrimitiveCache.set(key, prepared);
+        rememberShared(patternPrimitiveCache, key, prepared);
       }
     }
   }
@@ -880,21 +881,21 @@ export function patternGeometryKey(shape: WorkplaneShape) {
   const feature = shape.patternFeature;
   // A textured copy has its own triangles, posed where it stands.
   if (!feature || shape.surfaceTexture) return null;
-  const mesh = shape.importedMesh;
-  return [
-    feature.sourceId,
-    shape.kind,
-    shape.width,
-    shape.height,
-    shape.depth,
-    shape.radius ?? "",
-    shape.sides ?? "",
-    shape.steps ?? "",
-    shape.kind === "gear" ? gearSpecKey(shape.gearSpec) : "",
-    shape.reshape ? JSON.stringify(shape.reshape) : "",
-    mesh?.triangleCount ?? 0,
-    mesh?.positions.length ?? 0,
-  ].join("|");
+  // The same surface is the same picture, whatever size it is shown at. Counting its triangles is
+  // not enough: a rebuilt source with as many of them kept showing the old shape.
+  if (shape.importedMesh) return `mesh|${meshSurfaceKey(shape.importedMesh)}|${shape.importedMesh.normals?.length ?? 0}`;
+  // Everything that would build a new picture, leaving out only what differs between copies. A
+  // list of chosen sizes missed some: a tube's wall or a cone's top changed and the copies did not.
+  return shapeGeometryFingerprint({ ...shape, id: "", name: "", color: "", patternFeature: undefined });
+}
+
+/** Pictures shared by a pattern's copies; the oldest go first once there are too many. */
+const MAX_SHARED_GEOMETRIES = 64;
+
+function rememberShared<T>(cache: Map<string, T>, key: string, value: T) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > MAX_SHARED_GEOMETRIES) cache.delete(cache.keys().next().value as string);
 }
 
 export function getImportedMeshCache(mesh: NonNullable<WorkplaneShape["importedMesh"]>, shareKey?: string | null) {
@@ -904,7 +905,7 @@ export function getImportedMeshCache(mesh: NonNullable<WorkplaneShape["importedM
   }
   const cached = importedGeometryCache.get(mesh);
   if (cached) {
-    if (shareKey) patternGeometryCache.set(shareKey, cached);
+    if (shareKey) rememberShared(patternGeometryCache, shareKey, cached);
     return cached;
   }
 
@@ -914,13 +915,10 @@ export function getImportedMeshCache(mesh: NonNullable<WorkplaneShape["importedM
     geometry.setIndex(mesh.indices);
   }
   const hasNormals = Boolean(mesh.normals && mesh.normals.length === mesh.positions.length);
-  const tooBigToWeld = !hasNormals && !(mesh.indices && mesh.indices.length >= 3)
-    && Math.floor(mesh.positions.length / 9) > 80_000;
-  // Meshes without normals (split pieces, some imports) get creased smooth normals
-  // instead of one flat normal per triangle.
-  const shaded = tooBigToWeld
-    ? null
-    : shadeDisplayNormals(mesh.positions, hasNormals ? mesh.normals : undefined, mesh.indices);
+  // Meshes without normals (STL and 3MF imports, split pieces) get creased smooth normals
+  // instead of one flat normal per triangle. Imports stopped storing normals, so big scans go
+  // through here too; they were shaded the same way from their stored normals before.
+  const shaded = shadeDisplayNormals(mesh.positions, hasNormals ? mesh.normals : undefined, mesh.indices);
   if (shaded) {
     geometry.setAttribute("normal", new THREE.BufferAttribute(shaded, 3));
     geometry.userData.keepNormals = true;
@@ -934,7 +932,8 @@ export function getImportedMeshCache(mesh: NonNullable<WorkplaneShape["importedM
   geometry.userData.cached = true;
   const next = { geometry, edges: new Map<number, THREE.EdgesGeometry>() };
   importedGeometryCache.set(mesh, next);
-  if (shareKey) patternGeometryCache.set(shareKey, next);
+  preparePickIndex(geometry);
+  if (shareKey) rememberShared(patternGeometryCache, shareKey, next);
   return next;
 }
 
@@ -946,7 +945,8 @@ export function revolveSolidGeometry(shape: WorkplaneShape): THREE.BufferGeometr
   const axis = shape.sketchRevolveAxis;
   const profile = shape.sketchProfile;
   if (!axis || !profile) return null;
-  const signature = `${profile.points.length}:${profile.segments.length}:${axis.x1}:${axis.z1}:${axis.x2}:${axis.z2}`;
+  // The outline itself, not how many points it has: dragging a point must redraw the part.
+  const signature = `${textContentKey(JSON.stringify([profile.points, profile.segments]))}:${axis.x1}:${axis.z1}:${axis.x2}:${axis.z2}`;
   const shareKey = `revolve-solid:outward:${shape.id}:${signature}`;
   const cached = patternGeometryCache.get(shareKey);
   if (cached) {

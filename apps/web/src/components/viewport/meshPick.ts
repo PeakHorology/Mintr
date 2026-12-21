@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { buildPickBvh, type PickBvh, raycastPickBvh } from "@/lib/meshPickBvh";
+import { type PickBvh, raycastPickBvh, startPickBvh } from "@/lib/meshPickBvh";
 import type { ThreeState } from "@/components/viewport/viewportTypes";
 
 export const PICK_INDEX_TRIANGLE_MIN = 800;
@@ -17,14 +17,52 @@ export function geometryTriangleCount(geometry: THREE.BufferGeometry) {
   return Math.floor((index ? index.count : position.count) / 3);
 }
 
+/** Scans this big get their index ready in the background, so the first click doesn't wait for it. */
+const PREPARE_PICK_TRIANGLES = 100_000;
+const indexesUnderWay = new WeakMap<THREE.BufferGeometry, NonNullable<ReturnType<typeof startPickBvh>>>();
+
+export function preparePickIndex(geometry: THREE.BufferGeometry) {
+  if (typeof window === "undefined" || geometryTriangleCount(geometry) < PREPARE_PICK_TRIANGLES) return;
+  // Held loosely, so a design closed meanwhile lets its meshes go.
+  const waiting = new WeakRef(geometry);
+  const later = (work: () => void) => {
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(work, { timeout: 1000 });
+    else window.setTimeout(work, 30);
+  };
+  const work = () => {
+    const target = waiting.deref();
+    if (!target || geometryPickIndex.has(target)) return;
+    const started = indexesUnderWay.get(target);
+    if (!started) {
+      const next = startPickBvh(triangleSoupForGeometry(target));
+      if (!next) return;
+      indexesUnderWay.set(target, next);
+    } else {
+      const stop = performance.now() + 8;
+      const tree = started.run(() => performance.now() >= stop);
+      if (tree) {
+        geometryPickIndex.set(target, tree);
+        indexesUnderWay.delete(target);
+        return;
+      }
+    }
+    later(work);
+  };
+  later(work);
+}
+
 export function pickIndexForGeometry(geometry: THREE.BufferGeometry) {
   const cached = geometryPickIndex.get(geometry);
   if (cached !== undefined) return cached;
+  // Clicked before the background work was done: finish it now.
+  const tree = (indexesUnderWay.get(geometry) ?? startPickBvh(triangleSoupForGeometry(geometry)))?.run() ?? null;
+  indexesUnderWay.delete(geometry);
+  geometryPickIndex.set(geometry, tree);
+  return tree;
+}
+
+function triangleSoupForGeometry(geometry: THREE.BufferGeometry) {
   const position = geometry.getAttribute("position");
-  if (!position) {
-    geometryPickIndex.set(geometry, null);
-    return null;
-  }
   const index = geometry.getIndex();
   const count = geometryTriangleCount(geometry);
   // Flat soup rather than one object per triangle: the first click on a dense
@@ -39,9 +77,7 @@ export function pickIndexForGeometry(geometry: THREE.BufferGeometry) {
     soup[at + 3] = position.getX(b); soup[at + 4] = position.getY(b); soup[at + 5] = position.getZ(b);
     soup[at + 6] = position.getX(c); soup[at + 7] = position.getY(c); soup[at + 8] = position.getZ(c);
   }
-  const tree = buildPickBvh(soup);
-  geometryPickIndex.set(geometry, tree);
-  return tree;
+  return soup;
 }
 
 export const pickInverse = new THREE.Matrix4();

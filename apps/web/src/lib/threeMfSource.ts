@@ -1,3 +1,5 @@
+import type { WorkplaneShape } from "@/types/sketchforge";
+
 /** A 3MF package with its triangle meshes lifted out so an edit can be written back. */
 export type ThreeMfMeshObject = {
   id: string;
@@ -34,6 +36,28 @@ export function remember3mfPackage(source: ThreeMfSourcePackage) {
 export function lookup3mfPackage(key: string | undefined): ThreeMfSourcePackage | undefined {
   if (!key) return undefined;
   return packages.get(key);
+}
+
+/** The original files these shapes came from, by key, including parts inside groups and earlier steps of a part. */
+export function source3mfKeysIn(shapes: readonly WorkplaneShape[], keys = new Set<string>()) {
+  const walk = (shape: WorkplaneShape) => {
+    const key = shape.source3mf?.key ?? shape.source3mfKey;
+    if (key) keys.add(key);
+    shape.groupedShapes?.forEach(walk);
+    shape.edgeTreatmentHistory?.forEach((step) => walk(step.before));
+    shape.threadHistory?.forEach((step) => walk(step.before));
+    if (shape.featureBase) walk(shape.featureBase);
+    if (shape.splitFrom?.source) walk(shape.splitFrom.source);
+  };
+  shapes.forEach(walk);
+  return keys;
+}
+
+export function is3mfPackage(value: unknown): value is ThreeMfSourcePackage {
+  const source = value as Partial<ThreeMfSourcePackage> | null;
+  return Boolean(source && typeof source === "object" && typeof source.key === "string" && typeof source.modelXml === "string"
+    && typeof source.modelPath === "string" && typeof source.unitScale === "number" && Array.isArray(source.seat)
+    && Array.isArray(source.files) && Array.isArray(source.objects));
 }
 
 export function meshPlaceholder(objectId: string) {

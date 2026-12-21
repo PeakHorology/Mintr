@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { faceHoleOvershootMm } from "@/lib/csgTree";
 import { getActiveDisplayQuality, resolveHoleRadialSegments } from "@/lib/displayTessellation";
+import { flatSideCount } from "@/lib/shapeBounds";
 import type { SketchFaceLoop } from "@/lib/sketchFaceReference";
 import type { SketchVec3 } from "@/lib/sketchPlane";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
@@ -52,7 +53,7 @@ function shapeQuaternion(shape: WorkplaneShape) {
 
 /** True for native circular cylinders (barrel unwrap is developable). */
 export function isCircularCylinderPrimitive(shape: WorkplaneShape) {
-  if (shape.kind !== "cylinder" || shape.importedMesh) return false;
+  if (shape.kind !== "cylinder" || shape.importedMesh || flatSideCount(shape)) return false;
   return Math.abs(shapeWidth(shape) - shapeDepth(shape)) <= CIRCULAR_EPS;
 }
 

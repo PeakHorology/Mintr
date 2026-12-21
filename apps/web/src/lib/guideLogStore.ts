@@ -1,4 +1,4 @@
-import type { GuideLog } from "@/lib/guideLog";
+import { slimGuideEntry, type GuideLog } from "@/lib/guideLog";
 
 /**
  * Each design's guide log, kept on this computer so a long design still has its early steps the
@@ -36,7 +36,10 @@ export async function loadGuideLog(projectId: string): Promise<GuideLog | null> 
       const request = db.transaction(STORE, "readonly").objectStore(STORE).get(projectId);
       request.onsuccess = () => {
         const value = request.result as GuideLog | undefined;
-        resolve(value && Array.isArray(value.entries) && typeof value.offset === "number" ? value : null);
+        resolve(value && Array.isArray(value.entries) && typeof value.offset === "number"
+          // Logs kept by an older Mintr can hold whole solids.
+          ? { ...value, entries: value.entries.map(slimGuideEntry) }
+          : null);
       };
       request.onerror = () => resolve(null);
     });

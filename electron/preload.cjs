@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld("peakcadWindow", {
   toggleFullScreen: () => ipcRenderer.invoke("peakcad:fullscreen-toggle"),
   isFullScreen: () => ipcRenderer.invoke("peakcad:fullscreen-state"),
   takeCrashRecovery: () => ipcRenderer.invoke("peakcad:take-crash-recovery"),
+  keepFolderUnlock: (folderId, password) => ipcRenderer.send("peakcad:keep-folder-unlock", folderId, password),
+  dropFolderUnlock: (folderId) => ipcRenderer.send("peakcad:drop-folder-unlock", folderId),
+  takeFolderUnlocks: () => ipcRenderer.sendSync("peakcad:take-folder-unlocks"),
   onFullScreen: (listener) => {
     const wrapped = (_event, full) => listener(full === true);
     ipcRenderer.on("peakcad:fullscreen", wrapped);

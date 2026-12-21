@@ -3,6 +3,7 @@ import { buildPeakcadDocument, serializePeakcadDocument, type PeakcadProjectMeta
 import type { DesignFont } from "@/lib/customFontStore";
 import {
   PROJECT_RECORD_FORMAT,
+  designHasLostParts,
   hydrateStoredProjectRecord,
   isStoredProjectRecord,
   migrateLegacyProjectRecord,
@@ -64,6 +65,8 @@ export type ProjectStoreSaveRequest = {
   requestId: number;
   projectId: string;
   revision: number;
+  /** Takes the place of what is stored even if that has a higher revision. */
+  replace?: boolean;
   shapes: WorkplaneShape[];
   shapeKeys: string[];
   /** Present on checkpoints; otherwise the stored checkpoint is carried forward. */
@@ -71,6 +74,7 @@ export type ProjectStoreSaveRequest = {
   historyIndex?: number;
   historyKeys?: string[];
   historyHead?: EditorHistoryEntry;
+  historyHeadIndex?: number;
   headKeys: string[];
   blobs: StoredMeshBlob[];
 };
@@ -219,7 +223,7 @@ export async function saveProjectRecordOp(
   const shapesStore = transaction.objectStore(PROJECT_SHAPES_STORE_NAME);
   const blobStore = transaction.objectStore(PROJECT_MESH_BLOBS_STORE_NAME);
   const existing = (await requestResult(shapesStore.get(request.projectId))) as StoredProjectRecord | LegacyProjectRecord | undefined;
-  if (existing && existing.revision > request.revision) {
+  if (existing && existing.revision > request.revision && !request.replace) {
     transaction.abort();
     await done.catch(() => undefined);
     return { type: "stale" };
@@ -265,7 +269,7 @@ export async function saveProjectRecordOp(
     updatedAt: Date.now(),
     shapes: request.shapes,
     ...(history ? { history, historyIndex, historyKeys } : {}),
-    ...(request.historyHead ? { historyHead: request.historyHead } : {}),
+    ...(request.historyHead ? { historyHead: request.historyHead, historyHeadIndex: request.historyHeadIndex } : {}),
     blobKeys,
   };
   shapesStore.put(record);
@@ -309,6 +313,8 @@ export async function serializeProjectDocumentOp(
   const snapshot = isStoredProjectRecord(record)
     ? hydrateStoredProjectRecord(record, blobs)
     : { shapes: record.shapes, history: record.history, historyIndex: record.historyIndex };
+  // Never written out as a design with parts missing: the page's own copy may still be whole.
+  if (designHasLostParts(snapshot.shapes)) throw new Error("Some of this design's parts could not be read");
   const document = buildPeakcadDocument({
     project: { ...project, revision: record.revision },
     shapes: snapshot.shapes,

@@ -718,3 +718,68 @@ describe("mintr guide", () => {
     expect(prompt?.complete).toBe(true);
   });
 });
+
+describe("Reshape steps in a guide", () => {
+  const plain = box("a");
+  const start = [entry([], "Start"), entry([plain], "Box added")];
+  const play = (history: EditorHistoryEntry[], steps: ReturnType<typeof proposeGuideSteps>, shapes: WorkplaneShape[]) => guidePrompt({
+    guide: { title: "Guide", author: "Test", steps } as Parameters<typeof guidePrompt>[0]["guide"],
+    history,
+    shapes,
+    sketchMode: false,
+    pickingFace: false,
+    sketching: false,
+    sketchingOffPart: false,
+    sketchClosed: false,
+    extrudeOpen: false,
+    sketchPoints: [],
+  });
+
+  it.each([
+    ["taper", { top: 50 }, "In Reshape, set Top size to 50."],
+    ["twist", { turn: 90 }, "In Reshape, set Twist to 90."],
+    ["slope", { slope: { side: "right", end: 40 } }, "In Reshape, set Slope to 60 and Slope down toward to Right."],
+  ] as Array<[string, NonNullable<WorkplaneShape["reshape"]>, string]>)("records a %s and waits for the learner to do it", (_name, reshape, body) => {
+    const bent = box("a", { reshape });
+    expect(sceneMatchesGuide([plain], [bent])).toBe(false);
+    const history = [...start, entry([bent], "Reshaped")];
+    const steps = proposeGuideSteps(history, 2);
+    expect(steps[1]).toMatchObject({ included: true, cue: "model", label: "Reshape the part" });
+    const learner = box("mine");
+    expect(play(history, steps, [learner])).toMatchObject({ complete: false, step: 2, body });
+    expect(play(history, steps, [{ ...learner, reshape }])?.complete).toBe(true);
+    expect(play(history, steps, [{ ...learner, reshape: { top: 80 } }])?.complete).toBe(false);
+  });
+
+  it("treats settings that change nothing as a plain part", () => {
+    expect(sceneMatchesGuide([plain], [box("a", { reshape: { top: 100, turn: 0, slope: { side: "left", end: 100 } } })])).toBe(true);
+  });
+
+  it("leaves out a reshape the author reset", () => {
+    const history = [...start, entry([box("a", { reshape: { top: 50 } })], "Reshaped"), entry([plain], "Reshaped")];
+    const steps = proposeGuideSteps(history, 3);
+    expect(steps.map((step) => step.included)).toEqual([true, false, false]);
+    expect(play(history, steps, [box("mine")])?.complete).toBe(true);
+  });
+
+  it("keeps the first reshape ticked while the second is done, and after another part is added", () => {
+    const one = box("a", { reshape: { top: 50 } });
+    const two = box("a", { reshape: { top: 50, turn: 30 } });
+    const history = [...start, entry([one], "Reshaped"), entry([two], "Reshaped"), entry([two, box("b", { x: 60, width: 8 })], "Box added")];
+    const steps = proposeGuideSteps(history, 4);
+    expect(steps.map((step) => step.included)).toEqual([true, true, true, true]);
+    expect(play(history, steps, [box("m")])).toMatchObject({ step: 2 });
+    expect(play(history, steps, [box("m", { reshape: { top: 50 } })])).toMatchObject({ step: 3, body: "In Reshape, set Twist to 30." });
+    expect(play(history, steps, [box("m", { reshape: { top: 50, turn: 30 } })])).toMatchObject({ step: 4 });
+    expect(play(history, steps, [box("m", { reshape: { top: 50, turn: 30 } }), box("n", { x: 60, width: 8 })])?.complete).toBe(true);
+  });
+
+  it("still finishes a guide saved when reshape steps were skipped", () => {
+    const bent = box("a", { reshape: { top: 50 } });
+    const moved = [bent, box("b", { x: 60 })];
+    const history = [...start, entry([bent], "Reshaped"), entry(moved, "Box added"), entry([bent, box("b", { x: 60, rotation: 45 })], "Turned")];
+    const steps = proposeGuideSteps(history, 4);
+    steps[1].included = false;
+    expect(play(history, steps, [box("m"), box("n", { x: 60, rotation: 45 })])?.complete).toBe(true);
+  });
+});

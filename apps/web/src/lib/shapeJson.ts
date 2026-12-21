@@ -72,6 +72,7 @@ export function hydrateHistoryMeshBlob(blob: {
   indices?: ArrayLike<number> | unknown;
   normals?: ArrayLike<number> | unknown;
   brepStep?: string;
+  lost?: unknown;
 }) {
   const { meshBlobRef: _blobRef, ...rest } = blob as typeof blob & { meshBlobRef?: unknown };
   const indices = numericArrayFromUnknown(rest.indices);
@@ -81,6 +82,7 @@ export function hydrateHistoryMeshBlob(blob: {
     ...(indices ? { indices } : {}),
     ...(normals ? { normals } : {}),
     ...(typeof rest.brepStep === "string" ? { brepStep: rest.brepStep } : {}),
+    ...(rest.lost === "mesh" || rest.lost === "exact" ? { lost: rest.lost as "mesh" | "exact" } : {}),
   };
 }
 

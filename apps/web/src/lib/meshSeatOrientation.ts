@@ -98,7 +98,7 @@ function extentOfBounds(bounds: ReturnType<typeof positionsBoundsExtent>) {
   return Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, bounds.maxZ - bounds.minZ) || 1;
 }
 
-function soupTriangleSource(positions: number[]): SeatTriangleSource {
+function soupTriangleSource(positions: ArrayLike<number>): SeatTriangleSource {
   const meanCorner = new THREE.Vector3();
   let count = 0;
   for (let i = 0; i + 2 < positions.length; i += 3) {
@@ -309,6 +309,16 @@ export function seatTriangleSoupOnLargestFlatSurface(
     normals: seated.normals,
     rotation,
   };
+}
+
+/** Lay-flat seat rotation for a triangle soup, without copying it. */
+export function seatRotationForTriangleSoup(positions: ArrayLike<number>): THREE.Quaternion {
+  return seatRotationForSource(soupTriangleSource(positions));
+}
+
+/** True when a seat rotation is too small to apply (the soup path then leaves points untouched). */
+export function seatRotationIsIdentity(rotation: THREE.Quaternion) {
+  return Math.abs(quaternionToAxisAngleDegrees(rotation).angle) < 1e-6;
 }
 
 /**

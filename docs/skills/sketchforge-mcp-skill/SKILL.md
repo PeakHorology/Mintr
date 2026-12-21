@@ -39,6 +39,10 @@ Use `editorNumber` for follow-up commands. It is a 5-digit per-tab number stored
 
 If only one editor is open, commands may omit `editorNumber`; the server will target the sole live editor.
 
+## Editable AI modeling
+
+For a new editable design or changes to an existing one, prefer the draft workflow when the connected Mintr offers it. Read [the editable modeling guide](../../mcp/Editable-modeling.md). Use peakcad_inspect_model to discover the live revision, units and supported settings. Plan named parts, formulas and checks with peakcad_draft_model. Review the summary, geometry warnings and trial measurements. Use peakcad_preview_model_draft from multiple angles before applying. For required checks use singlePiece, throughMm and overlaps per the guide. Correct failures and redraft with the original requirements intact. Share only intentional top-level Values. For durable edge choices verify the exact query count with peakcad_list_edges and use that query for the live treatment. Apply once with peakcad_apply_model_draft or discard with peakcad_discard_model_draft. Keep an editable Mintr project and identify any operations that require separate native commands. Never silently substitute an imported mesh for editable parts. Existing client consent applies.
+
 ## Core Workflow
 
 Read scene/object state before modifying geometry:
@@ -55,7 +59,7 @@ Useful tools:
 
 - `sketchforge_select_objects`: select ids in the live editor.
 - `sketchforge_delete_objects`: delete ids in the live editor, or delete the current selection when ids are omitted.
-- `sketchforge_create_shape`: create `box`, `cube`, `cylinder`, or `sketch`.
+- `sketchforge_create_shape`: create individual native shapes. Check the live tool schema for current kinds.
 - `sketchforge_import_mesh`: import STL-style mesh data into the editor.
 - `sketchforge_update_object`: set exact dimensions, position, color, name, hole state, and `rotation`/`rotationX`/`rotationZ`.
 - `sketchforge_align_objects`: align two or more ids using the same logic as the editor Alignment button.

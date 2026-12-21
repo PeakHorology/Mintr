@@ -2,7 +2,8 @@ import { cadModifierRequestTimeoutMs } from "@/lib/cadModifierRuntime";
 import { hasNativeOcctKernel, requestNativeKernelJob, toNativeKernelSolids } from "@/lib/nativeKernelProtocol";
 import { meshForShape } from "@/lib/editorShapeMesh";
 import { reshapeFor } from "@/lib/shapeReshape";
-import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
+import { flatSideCount } from "@/lib/shapeBounds";
+import { preservesEdgeTreatmentSize, shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
 export type ShapeMeasure = {
@@ -12,18 +13,36 @@ export type ShapeMeasure = {
 };
 
 function meshMeasure(shape: WorkplaneShape): ShapeMeasure | null {
-  return trianglesMeasure(shape.importedMesh?.positions, shape.importedMesh?.indices);
+  const mesh = shape.importedMesh;
+  if (!mesh || mesh.positions.length < 9) return null;
+  // Kept fillets move the points unevenly, so measure the part as it is drawn.
+  if (preservesEdgeTreatmentSize(shape)) return drawnMeasure(shape);
+  // The stored points are the size the part came in at; it may have been resized since.
+  return trianglesMeasure(mesh.positions, mesh.indices, [
+    shapeWidth(shape) / Math.max(0.001, mesh.baseWidth),
+    shape.height / Math.max(0.001, mesh.baseHeight),
+    shapeDepth(shape) / Math.max(0.001, mesh.baseDepth),
+  ]);
+}
+
+/** Measured from the mesh the part is drawn and exported with. */
+function drawnMeasure(shape: WorkplaneShape): ShapeMeasure | null {
+  const mesh = meshForShape(shape);
+  return trianglesMeasure(mesh.vertices.flat(), mesh.faces.flat());
 }
 
 /** A reshaped part is measured from the bent mesh it is drawn with. */
 function reshapedMeasure(shape: WorkplaneShape): ShapeMeasure | null {
   if (!reshapeFor(shape)) return null;
-  const mesh = meshForShape(shape);
-  return trianglesMeasure(mesh.vertices.flat(), mesh.faces.flat());
+  return drawnMeasure(shape);
 }
 
-function trianglesMeasure(positions: ArrayLike<number> | undefined, indices: ArrayLike<number> | undefined): ShapeMeasure | null {
-  if (!positions || positions.length < 9) return null;
+function trianglesMeasure(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number> | undefined,
+  [sx, sy, sz]: readonly [number, number, number] = [1, 1, 1],
+): ShapeMeasure | null {
+  if (positions.length < 9) return null;
   // Kernel meshes share vertices through `indices`; reading them as a triangle
   // soup counted a sliver of the body. Fall back to soup order without indices.
   const indexed = Boolean(indices && indices.length >= 3);
@@ -36,15 +55,15 @@ function trianglesMeasure(positions: ArrayLike<number> | undefined, indices: Arr
     const b = vertex(t, 1);
     const c = vertex(t, 2);
     if (c + 2 >= positions.length || b + 2 >= positions.length || a + 2 >= positions.length) continue;
-    const ax = positions[a];
-    const ay = positions[a + 1];
-    const az = positions[a + 2];
-    const bx = positions[b];
-    const by = positions[b + 1];
-    const bz = positions[b + 2];
-    const cx = positions[c];
-    const cy = positions[c + 1];
-    const cz = positions[c + 2];
+    const ax = positions[a] * sx;
+    const ay = positions[a + 1] * sy;
+    const az = positions[a + 2] * sz;
+    const bx = positions[b] * sx;
+    const by = positions[b + 1] * sy;
+    const bz = positions[b + 2] * sz;
+    const cx = positions[c] * sx;
+    const cy = positions[c + 1] * sy;
+    const cz = positions[c + 2] * sz;
     const abx = bx - ax;
     const aby = by - ay;
     const abz = bz - az;
@@ -69,6 +88,7 @@ function primitiveMeasure(shape: WorkplaneShape): ShapeMeasure | null {
   const height = shape.height;
   if (!(width > 0 && depth > 0 && height > 0)) return null;
   if (shape.kind === "box") {
+    if ((shape.radius ?? 0) > 0) return drawnMeasure(shape);
     return {
       volume: width * depth * height,
       area: 2 * (width * depth + width * height + depth * height),
@@ -76,16 +96,24 @@ function primitiveMeasure(shape: WorkplaneShape): ShapeMeasure | null {
     };
   }
   if (shape.kind === "cylinder") {
+    if (flatSideCount(shape)) return drawnMeasure(shape);
     const rx = width / 2;
     const rz = depth / 2;
+    // Ramanujan's length round an ellipse; exact for a circle.
+    const h = ((rx - rz) / (rx + rz)) ** 2;
+    const around = Math.PI * (rx + rz) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
     return {
       volume: Math.PI * rx * rz * height,
-      area: 2 * Math.PI * rx * rz + Math.PI * (rx + rz) * height,
+      area: 2 * Math.PI * rx * rz + around * height,
       source: "mesh",
     };
   }
   if (shape.kind === "sphere") {
-    const r = Math.max(width, depth, height) / 2;
+    if (Math.max(width, depth, height) - Math.min(width, depth, height) > 1e-6) {
+      const drawn = drawnMeasure(shape);
+      return drawn && { ...drawn, volume: (Math.PI / 6) * width * depth * height };
+    }
+    const r = width / 2;
     return {
       volume: (4 / 3) * Math.PI * r * r * r,
       area: 4 * Math.PI * r * r,

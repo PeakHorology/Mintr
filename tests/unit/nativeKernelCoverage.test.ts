@@ -40,7 +40,8 @@ describe("native kernel coverage encoding", () => {
         width: 24,
         depth: 12,
         height: 16,
-        sides: 6,
+        // A cylinder or cone given only a few sides is a prism, covered in geometryAgreement.
+        sides: kind === "cylinder" || kind === "cone" ? undefined : 6,
         bevel: 3,
         radius: 2,
         baseRadius: 8,

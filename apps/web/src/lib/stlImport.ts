@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { createLocalId } from "@/lib/localIds";
 import { lengthDisplayUnit } from "@/lib/measurementUnits";
-import { seatTriangleSoupOnLargestFlatSurface, type MeshSeatMode } from "@/lib/meshSeatOrientation";
+import { seatRotationForTriangleSoup, seatRotationIsIdentity, type MeshSeatMode } from "@/lib/meshSeatOrientation";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/sketchforge";
 
 export type StlImportUnit = Pick<WorkplaneWorkspaceSettings, "units" | "scale">;
@@ -31,73 +31,82 @@ export type TriangleSoupImportResult = {
 
 export function importedShapeFromTriangleSoup(
   fileName: string,
-  rawPositions: number[],
-  rawNormals: number[] | undefined,
+  rawPositions: ArrayLike<number>,
+  rawNormals: ArrayLike<number> | undefined,
   sourceFormat: NonNullable<WorkplaneShape["importedMesh"]>["sourceFormat"] = "stl",
   seatMode: MeshSeatMode = "lay-flat",
 ): WorkplaneShape {
   return importTriangleSoup(fileName, rawPositions, rawNormals, sourceFormat, seatMode).shape;
 }
 
+/**
+ * Stored corners are rounded to a hundred-thousandth of a millimetre. STL corners are single
+ * precision, so as doubles they wrote ~18 digits each into the design file; a million-triangle scan
+ * saved as 370 MB of text. The rounding is far below any printer's step.
+ *
+ * No normals are stored. A file's normals are one flat copy per triangle (or zero, or wrong), the
+ * viewport works the same lighting out from the corners, and storing them doubled the memory,
+ * undo and file size of every imported mesh.
+ */
+const POSITION_ROUNDING = 1e5;
+
+function roundTo(value: number, scale: number) {
+  return Math.round(value * scale) / scale;
+}
+
 export function importTriangleSoup(
   fileName: string,
-  rawPositions: number[],
-  rawNormals: number[] | undefined,
+  rawPositions: ArrayLike<number>,
+  _rawNormals: ArrayLike<number> | undefined,
   sourceFormat: NonNullable<WorkplaneShape["importedMesh"]>["sourceFormat"] = "stl",
   seatMode: MeshSeatMode = "lay-flat",
 ): TriangleSoupImportResult {
-  const seated = seatTriangleSoupOnLargestFlatSurface(
-    rawPositions,
-    rawNormals,
-    seatMode === "keep-orientation" || sourceFormat === "stl" ? seatMode : "lay-flat",
-  );
+  const keep = (seatMode === "keep-orientation" || sourceFormat === "stl" ? seatMode : "lay-flat") === "keep-orientation";
+  const seatRotation = keep ? new THREE.Quaternion() : seatRotationForTriangleSoup(rawPositions);
+  const rotate = !seatRotationIsIdentity(seatRotation);
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(seated.positions, 3));
-  if (seated.normals?.length === seated.positions.length) {
-    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(seated.normals, 3));
-  } else {
-    geometry.computeVertexNormals();
-  }
-  geometry.computeBoundingBox();
-
-  const box = geometry.boundingBox;
-  if (!box) {
-    throw new Error("STL has no readable geometry");
-  }
-
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  const maxDimension = Math.max(size.x, size.y, size.z);
-  if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
-    throw new Error("STL geometry is empty");
+  // One pass seats every corner, keeps it at single precision (as the display does) and measures
+  // the bounds. Large scans used to be copied about six times on the way in.
+  const cornerValues = rawPositions.length - (rawPositions.length % 3);
+  const positions = new Array<number>(cornerValues);
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const point = new THREE.Vector3();
+  for (let i = 0; i < cornerValues; i += 3) {
+    point.set(rawPositions[i], rawPositions[i + 1], rawPositions[i + 2]);
+    if (rotate) point.applyQuaternion(seatRotation);
+    const x = Math.fround(point.x);
+    const y = Math.fround(point.y);
+    const z = Math.fround(point.z);
+    positions[i] = x;
+    positions[i + 1] = y;
+    positions[i + 2] = z;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
 
-  const scale = 1;
-  const seatTranslation = new THREE.Vector3(-center.x * scale, -box.min.y * scale, -center.z * scale);
-  const position = geometry.getAttribute("position");
-  const normal = geometry.getAttribute("normal");
-  const positions: number[] = [];
-  const normals: number[] = [];
+  const sizeX = maxX - minX;
+  const sizeY = maxY - minY;
+  const sizeZ = maxZ - minZ;
+  const maxDimension = Math.max(sizeX, sizeY, sizeZ);
+  if (cornerValues < 3) throw new Error("STL has no readable geometry");
+  if (!Number.isFinite(maxDimension) || maxDimension <= 0) throw new Error("STL geometry is empty");
 
-  for (let i = 0; i < position.count; i += 1) {
-    positions.push(
-      position.getX(i) * scale + seatTranslation.x,
-      position.getY(i) * scale + seatTranslation.y,
-      position.getZ(i) * scale + seatTranslation.z,
-    );
-    if (normal) {
-      normals.push(normal.getX(i), normal.getY(i), normal.getZ(i));
-    }
+  const seatTranslation = new THREE.Vector3(-(minX + maxX) / 2, -minY, -(minZ + maxZ) / 2);
+  for (let i = 0; i < cornerValues; i += 3) {
+    positions[i] = roundTo(positions[i] + seatTranslation.x, POSITION_ROUNDING);
+    positions[i + 1] = roundTo(positions[i + 1] + seatTranslation.y, POSITION_ROUNDING);
+    positions[i + 2] = roundTo(positions[i + 2] + seatTranslation.z, POSITION_ROUNDING);
   }
 
-  const width = Math.max(MIN_IMPORT_DIMENSION, size.x * scale);
-  const height = Math.max(MIN_IMPORT_DIMENSION, size.y * scale);
-  const depth = Math.max(MIN_IMPORT_DIMENSION, size.z * scale);
-  const triangleCount = Math.floor(position.count / 3);
+  const width = Math.max(MIN_IMPORT_DIMENSION, sizeX);
+  const height = Math.max(MIN_IMPORT_DIMENSION, sizeY);
+  const depth = Math.max(MIN_IMPORT_DIMENSION, sizeZ);
+  const triangleCount = Math.floor(cornerValues / 9);
 
   return {
     shape: {
@@ -116,7 +125,6 @@ export function importTriangleSoup(
       rotationZ: 0,
       importedMesh: {
         positions,
-        normals: normals.length ? normals : undefined,
         baseWidth: width,
         baseDepth: depth,
         baseHeight: height,
@@ -126,7 +134,7 @@ export function importTriangleSoup(
       locked: false,
       hidden: false,
     },
-    seatRotation: seated.rotation,
+    seatRotation,
     seatTranslation,
   };
 }
@@ -150,29 +158,27 @@ export function importedShapeFromStl(
   seatMode: MeshSeatMode = "lay-flat",
   workplaneUnit?: StlImportUnit,
 ): WorkplaneShape {
-  const rawGeometry = stlLoader.parse(buffer);
-  const geometry = rawGeometry.index ? rawGeometry.toNonIndexed() : rawGeometry.clone();
+  const geometry = stlLoader.parse(buffer);
   const position = geometry.getAttribute("position");
-  const normal = geometry.getAttribute("normal");
-  const rawPositions: number[] = [];
-  const rawNormals: number[] = [];
+  const source = position.array as ArrayLike<number>;
+  const count = position.count * 3;
+  // Typed, not number[]: a scan's corners filled a growing JS array one push at a time.
+  const rawPositions = new Float64Array(count);
   const unitScale = stlMillimetersPerFileUnit(workplaneUnit);
 
   // STL files are Z up (slicers, CAD apps and Mintr's own export), and Mintr is Y up with -Z to
   // the back. Keeping the file's orientation means standing it up the way it was saved; laying it
   // flat finds its own way down, so the raw axes are kept there.
   const zUp = seatMode === "keep-orientation";
-  for (let i = 0; i < position.count; i += 1) {
-    const x = position.getX(i) * unitScale;
-    const y = position.getY(i) * unitScale;
-    const z = position.getZ(i) * unitScale;
-    if (zUp) rawPositions.push(x, z, -y);
-    else rawPositions.push(x, y, z);
-    if (normal) {
-      if (zUp) rawNormals.push(normal.getX(i), normal.getZ(i), -normal.getY(i));
-      else rawNormals.push(normal.getX(i), normal.getY(i), normal.getZ(i));
-    }
+  for (let i = 0; i < count; i += 3) {
+    const x = source[i] * unitScale;
+    const y = source[i + 1] * unitScale;
+    const z = source[i + 2] * unitScale;
+    rawPositions[i] = x;
+    rawPositions[i + 1] = zUp ? z : y;
+    rawPositions[i + 2] = zUp ? -y : z;
   }
+  geometry.dispose();
 
-  return importedShapeFromTriangleSoup(fileName, rawPositions, rawNormals.length ? rawNormals : undefined, "stl", seatMode);
+  return importedShapeFromTriangleSoup(fileName, rawPositions, undefined, "stl", seatMode);
 }

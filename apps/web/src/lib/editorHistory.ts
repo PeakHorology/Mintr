@@ -2,6 +2,7 @@ import type { WorkplaneShape } from "@/types/sketchforge";
 import { hardwareProfile } from "@/lib/desktopHardware";
 import { lookup3mfPackage, remember3mfPackage } from "@/lib/threeMfSource";
 import { gearSpecKey } from "@/lib/gearProfile";
+import { meshSurfaceKey } from "@/lib/meshContentHash";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 
 const profile = hardwareProfile();
@@ -14,6 +15,8 @@ export type EditorHistoryMeshBlob = {
   indices?: number[];
   normals?: number[];
   brepStep?: string;
+  /** What of this step's mesh could not be found when the design was opened (see lib/projectMeshBlobs.ts). */
+  lost?: "mesh" | "exact";
   /**
    * File form only: this blob is byte-identical to the one at
    * `history[entryIndex].meshVault[path]`, written as `"entryIndex/path"`.
@@ -83,18 +86,6 @@ export function importedMeshTriangleCount(mesh: { positions: ArrayLike<number>; 
   return mesh.indices && mesh.indices.length >= 3
     ? Math.floor(mesh.indices.length / 3)
     : Math.floor(mesh.positions.length / 9);
-}
-
-function hashNumberArray(values: ArrayLike<number>, sampleCount = 48) {
-  let hash = values.length + 2166136261;
-  if (values.length === 0) return hash >>> 0;
-  const step = Math.max(1, Math.floor(values.length / sampleCount));
-  for (let index = 0; index < values.length; index += step) {
-    hash = Math.imul(hash ^ (Math.floor(values[index] * 1000) | 0), 16777619);
-  }
-  hash = Math.imul(hash ^ (Math.floor(values[0] * 1000) | 0), 16777619);
-  hash = Math.imul(hash ^ (Math.floor(values[values.length - 1] * 1000) | 0), 16777619);
-  return hash >>> 0;
 }
 
 /** Lightweight shape payload for fingerprints (avoids JSON of full mesh arrays). */
@@ -187,7 +178,7 @@ function shapeFingerprintPayload(shape: WorkplaneShape): unknown {
           triangleCount: mesh.triangleCount,
           sourceFormat: mesh.sourceFormat,
           positionsLen: mesh.positions.length,
-          positionsHash: hashNumberArray(mesh.positions),
+          surface: meshSurfaceKey(mesh),
           indicesLen: mesh.indices?.length ?? 0,
           normalsLen: mesh.normals?.length ?? 0,
           brepStepLen: mesh.brepStep?.length ?? 0,
@@ -283,6 +274,7 @@ export function compactHistoryShape(
         baseHeight: mesh.baseHeight,
         triangleCount: hasTessellation ? mesh.triangleCount : 0,
         sourceFormat: mesh.sourceFormat,
+        ...(mesh.lost ? { lost: mesh.lost } : {}),
       },
       // Keep a live dirty flag so an unevaluated boolean still remeshes on restore.
       csg: { ...next.csg, dirty: hasTessellation ? Boolean(next.csg.dirty) : true },
@@ -307,6 +299,7 @@ export function compactHistoryShape(
         baseHeight: mesh.baseHeight,
         triangleCount: mesh.triangleCount,
         sourceFormat: mesh.sourceFormat,
+        ...(mesh.lost ? { lost: mesh.lost } : {}),
       },
     };
   }
@@ -362,6 +355,7 @@ export function expandHistoryShapes(
           ...(blob.indices ? { indices: blob.indices } : {}),
           ...(blob.normals ? { normals: blob.normals } : {}),
           ...(blob.brepStep ? { brepStep: blob.brepStep } : {}),
+          ...(blob.lost ? { lost: blob.lost } : {}),
           triangleCount:
             next.importedMesh.triangleCount > 0
               ? next.importedMesh.triangleCount
@@ -425,6 +419,28 @@ function estimateHistoryEntryBytes(shapes: WorkplaneShape[], vault: EditorHistor
   return bytes;
 }
 
+const largeTexts = new WeakMap<EditorHistoryEntry, string[]>();
+
+/** Exact solids and pictures a step holds in its shapes. The estimate per step leaves them out. */
+function largeTextsOf(entry: EditorHistoryEntry) {
+  const known = largeTexts.get(entry);
+  if (known) return known;
+  const found: string[] = [];
+  const walk = (shape: WorkplaneShape) => {
+    for (const text of [shape.cadBrep, shape.reshapeBrep, shape.imagePlate?.dataUrl]) {
+      if (text && text.length > 1024) found.push(text);
+    }
+    shape.groupedShapes?.forEach(walk);
+    shape.edgeTreatmentHistory?.forEach((step) => walk(step.before));
+    shape.threadHistory?.forEach((step) => walk(step.before));
+    if (shape.featureBase) walk(shape.featureBase);
+    if (shape.splitFrom?.source) walk(shape.splitFrom.source);
+  };
+  entry.shapes.forEach(walk);
+  largeTexts.set(entry, found);
+  return found;
+}
+
 /**
  * Bytes the history actually holds. Entries only shallow-copy shapes, so an
  * imported mesh that never changed is one array shared by every entry; counting
@@ -433,8 +449,15 @@ function estimateHistoryEntryBytes(shapes: WorkplaneShape[], vault: EditorHistor
  */
 export function estimateHistoryBytes(entries: readonly EditorHistoryEntry[]) {
   const seen = new Set<ArrayLike<number>>();
+  // A solid that did not change is one text shared by every step, so it counts once.
+  const seenTexts = new Set<string>();
   let total = 0;
   for (const entry of entries) {
+    for (const text of largeTextsOf(entry)) {
+      if (seenTexts.has(text)) continue;
+      seenTexts.add(text);
+      total += text.length;
+    }
     let vaultBytes = 0;
     for (const blob of Object.values(entry.meshVault ?? {})) {
       if (seen.has(blob.positions)) continue;
@@ -476,6 +499,23 @@ export function boundedEditorHistory(entries: EditorHistoryEntry[]) {
   return bounded;
 }
 
+/** The steps nearest the one being shown that fit, so a design opened part-way back keeps its redo. */
+function boundedHistoryAround(entries: EditorHistoryEntry[], index: number) {
+  const kept = entries.slice();
+  let at = index;
+  const dropFarthest = () => {
+    if (at >= kept.length - 1 - at) {
+      kept.shift();
+      at -= 1;
+    } else {
+      kept.pop();
+    }
+  };
+  while (kept.length > MAX_EDITOR_HISTORY_ENTRIES) dropFarthest();
+  while (kept.length > 2 && estimateHistoryBytes(kept) > MAX_EDITOR_HISTORY_BYTES) dropFarthest();
+  return { entries: kept, index: at };
+}
+
 export function appendEditorHistorySnapshot(entries: EditorHistoryEntry[], requestedIndex: number, entry: EditorHistoryEntry) {
   const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
   const current = entries[index];
@@ -502,6 +542,19 @@ export function historyStepLabel(entry: Pick<EditorHistoryEntry, "label">, index
   const label = entry.label?.trim();
   if (label) return label;
   return index === 0 ? "Start" : `Step ${index + 1}`;
+}
+
+/**
+ * A design saved by an older Mintr has fingerprints worked out another way. Bring them up to date
+ * once, or every later save and undo would take each step for a changed one.
+ */
+function withCurrentFingerprints(entries: EditorHistoryEntry[], index: number, current: string) {
+  const suffix = (entry: EditorHistoryEntry) => entry.designKind ? `#kind:${entry.designKind}` : "";
+  if (entries[index].fingerprint === current + suffix(entries[index])) return entries;
+  return entries.map((entry) => ({
+    ...entry,
+    fingerprint: projectShapesFingerprint(expandHistoryShapes(entry.shapes, entry.meshVault).map(canonicalizeShape)) + suffix(entry),
+  }));
 }
 
 export function hydrateEditorHistoryState(
@@ -554,12 +607,7 @@ export function hydrateEditorHistoryState(
       }
     }
 
-    const entries = boundedEditorHistory(normalized);
-    const boundedIndex = index - (normalized.length - entries.length);
-    if (boundedIndex < 0 || boundedIndex >= entries.length) {
-      return { entries: [fallback], index: 0 };
-    }
-    return { entries, index: boundedIndex };
+    return boundedHistoryAround(withCurrentFingerprints(normalized, index, fallback.fingerprint), index);
   } catch {
     return { entries: [fallback], index: 0 };
   }

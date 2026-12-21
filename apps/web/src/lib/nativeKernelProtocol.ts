@@ -4,10 +4,10 @@ import { gearPlanLoops, normalizeGearSpec, rackPlanLoop } from "@/lib/gearProfil
 import { gridfinityRecipeForShape, isGridfinityKind, type GridfinityRecipe } from "@/lib/gridfinity";
 import { loftBuildPending, serializeLoftJob } from "@/lib/loftShape";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
-import { reshapeSolidJob, type ReshapeSolidJob } from "@/lib/reshapeSolid";
+import { flatSidedConeJob, reshapeSolidJob, type ReshapeSolidJob } from "@/lib/reshapeSolid";
 import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
 import { NATIVE_EXACT_KINDS } from "@/lib/shapeBrep";
-import { groupScaleInChildFrame } from "@/lib/shapeBounds";
+import { flatSideCount, groupScaleInChildFrame } from "@/lib/shapeBounds";
 import { exactThreadPlanForShape } from "@/lib/threadShape";
 import type { ExactThreadPlan } from "@/lib/metricThreadSolid";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
@@ -331,6 +331,13 @@ export function toNativeKernelSolid(shape: WorkplaneShape): NativeKernelSolid | 
     return recipe ? { ...pose, kind: "recipe", recipe } : null;
   }
   if (!NATIVE_EXACT_KINDS.has(shape.kind)) return null;
+  const flatSides = flatSideCount(shape);
+  if (flatSides) {
+    // Sides set low is a prism, not a circle: the engine's polygon has the same corners.
+    if (shape.kind === "cylinder") return { ...pose, kind: "polygon", sides: flatSides };
+    const cone = flatSidedConeJob(shape);
+    return cone ? { ...pose, kind: "cone", reshape: cone } : null;
+  }
   if (shape.kind === "gear") {
     const spec = normalizeGearSpec(shape.gearSpec);
     if (spec.form === "rack") {
@@ -354,6 +361,15 @@ export function toNativeKernelSolid(shape: WorkplaneShape): NativeKernelSolid | 
   return { ...pose, kind: shape.kind, ridgeX: pose.ridgeX };
 }
 
+/** A Tie whose parts are all hidden or switched off. */
+function tieShowsNothing(shape: WorkplaneShape): boolean {
+  if (!shape.groupedShapes?.length || shape.importedMesh?.brepStep || shape.cadBrep) return false;
+  if (inferCsgOp(shape) !== "assemble") return false;
+  return shape.groupedShapes.every((child) => (
+    child.hidden || child.suppressed || child.csg?.suppressed || tieShowsNothing(child)
+  ));
+}
+
 /**
  * One shape for the desktop engine, built the way the browser builds it. A group
  * becomes one node: its children in the group's frame, combined by the group's
@@ -369,6 +385,9 @@ function encodeNativeKernelShape(shape: WorkplaneShape): NativeKernelSolid | nul
   for (const child of shape.groupedShapes) {
     // Inside a group only a switched-off feature is left out, as in the browser.
     if (child.suppressed || child.csg?.suppressed) continue;
+    // A Tie fuses nothing, so a hidden part of one is simply not there, as in the STL and 3MF.
+    // In a cut or join the hidden parts already shaped the result and stay in.
+    if (op === "assemble" && (child.hidden || tieShowsNothing(child))) continue;
     const local = localChildFromGroup(shape, { ...child, hidden: false, construction: false });
     const encoded = local && encodeNativeKernelShape(local);
     if (!encoded) return null;
@@ -400,6 +419,7 @@ export function toNativeKernelSolids(shapes: WorkplaneShape[]): NativeKernelSoli
   const solids: NativeKernelSolid[] = [];
   for (const shape of shapes) {
     if (shape.suppressed || shape.csg?.suppressed || shape.construction || shape.hidden) continue;
+    if (tieShowsNothing(shape)) continue;
     const encoded = encodeNativeKernelShape(shape);
     if (!encoded) return null;
     solids.push(encoded);

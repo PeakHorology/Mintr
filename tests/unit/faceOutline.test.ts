@@ -221,9 +221,9 @@ describe("face body", () => {
     }
   });
 
-  it("still treats a 12-sided circle as a circle", () => {
-    const points = Array.from({ length: 12 }, (_, index) => {
-      const angle = (index / 12) * Math.PI * 2;
+  it("still treats a finely sampled circle as a circle", () => {
+    const points = Array.from({ length: 32 }, (_, index) => {
+      const angle = (index / 32) * Math.PI * 2;
       return { id: `p${index}`, x: Math.cos(angle) * 8, z: Math.sin(angle) * 8 };
     });
     const path = {

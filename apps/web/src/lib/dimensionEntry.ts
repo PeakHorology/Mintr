@@ -50,7 +50,14 @@ export function parseDimensionEntry(text: string, current: number): number | nul
 }
 
 function parseArithmetic(source: string): number | null {
-  const expression = source.replace(/\s+/g, "");
+  // "1 1/2" is one and a half. Any other two numbers with only a space between them could mean
+  // anything, so they are turned down: joined up, "1 1/2 in" came out as 11/2, or 139.7 mm.
+  const spaced = source.replace(
+    /(^|[^\d.\s/])(\s*)(\d+)\s+(\d+)\s*\/\s*(\d+)(?=\s*(?:$|[^\d./\s]))/g,
+    (all: string, before: string, gap: string, whole: string, top: string, bottom: string) => (Number(top) < Number(bottom) ? `${before}${gap}(${whole}+${top}/${bottom})` : all),
+  );
+  if (/[\d.]\s+[\d.]/.test(spaced)) return null;
+  const expression = spaced.replace(/\s+/g, "");
   if (!expression) return null;
   let index = 0;
   const value = parseSum();

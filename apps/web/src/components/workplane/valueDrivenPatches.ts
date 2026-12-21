@@ -50,6 +50,18 @@ export function drivablePropertyLabels(shape: WorkplaneShape, context: PartConte
   return rangeProperties(shape, () => {}, context).map((property) => property.label);
 }
 
+/** Describe the same settings the inspector accepts without exposing its callbacks. */
+export function inspectDrivableSettings(shape: WorkplaneShape, context: PartContext = {}) {
+  return rangeProperties(shape, () => {}, context).map(row => ({
+    label: row.label,
+    value: row.value,
+    min: row.min,
+    max: boundForProperty(row, Infinity),
+    length: drivenLabelIsLength(row.label),
+    expression: shape.drivenBy?.[row.label],
+  }));
+}
+
 /** A number as a sum's answer is shown: short, in the workplane's unit for a length. */
 function shownNumber(value: number, label: string, unitMm: number) {
   const shown = drivenLabelIsLength(label) && unitMm !== 1 ? value / unitMm : value;

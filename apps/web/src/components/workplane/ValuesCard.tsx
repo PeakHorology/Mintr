@@ -89,15 +89,15 @@ export function ValuesCard({
       ) : (
         <div className="values-card-rows">
           {values.map((value, index) => (
+            <div key={index}>
             <ValueRow
               // By position, not name: a rename re-keyed the row, so Tab from the name lost focus
               // and the sum typed next went nowhere. The row syncs its drafts from the props.
-              key={index}
               value={value}
               result={resolved.own.get(value.name)}
               error={resolved.errors.get(value.name)}
               unitLabel={unitLabel}
-              renameProblem={(name) => valueRenameProblem(name, values.filter((_, entryIndex) => entryIndex !== index), outerScope)}
+              renameProblem={(name) => value.shared && name !== value.name ? "Unlink this Value before renaming it." : valueRenameProblem(name, values.filter((_, entryIndex) => entryIndex !== index), outerScope)}
               locked={locked}
               onRename={(name) => {
                 const next = values.map((entry, entryIndex) => (entryIndex === index ? { ...entry, name } : entry));
@@ -111,10 +111,22 @@ export function ValuesCard({
                 const next = values.map((entry, entryIndex) => (entryIndex === index ? withDetails(entry, details) : entry));
                 onChange(next, `Set the range of ${value.name}`);
               }}
-              onSlide={onSlide ? (text) => onSlide(values.map((entry, entryIndex) => (entryIndex === index ? { ...entry, expression: text } : entry))) : undefined}
+              onSlide={onSlide && !values.some(v => v.shared) ? (text) => onSlide(values.map((entry, entryIndex) => (entryIndex === index ? { ...entry, expression: text } : entry))) : undefined}
               onRemove={() => onChange(values.filter((_, entryIndex) => entryIndex !== index), `Removed ${value.name}`)}
             />
+            <label className="values-card-hint" style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer"}}>
+              <input type="checkbox" disabled={locked} checked={!!value.shared}
+                aria-label={"Share " + value.name + " across parts"}
+                onChange={event => {
+                  const share = event.currentTarget.checked;
+                  onChange(values.map((v,i) => i === index ? {...v,shared:share || undefined} : v),
+                    (share ? "Shared " : "Unlinked ") + value.name);
+                }}/>
+              Share across parts
+            </label>
+            </div>
           ))}
+          <p className="values-card-hint">Check the same name on another part to use the shared number. Uncheck to keep its own copy.</p>
         </div>
       )}
       {/* Problems with a value's own sum sit on its row; these are what the part could not do with the values. */}

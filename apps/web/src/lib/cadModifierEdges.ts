@@ -69,9 +69,12 @@ export function isDisplayCadEdge(edge: Pick<CadEdgeClassificationInput, "manifol
 }
 
 export function treatmentDetailFaceAreaLimit(faceAreas: number[]) {
-  const finiteAreas = faceAreas.filter((area) => Number.isFinite(area) && area > 1e-8);
-  if (finiteAreas.length === 0) return 0;
-  return Math.max(1e-8, Math.max(...finiteAreas) * 0.3);
+  // A running maximum: spreading a very long face list into Math.max overflows the call stack.
+  let largest = 0;
+  for (const area of faceAreas) {
+    if (Number.isFinite(area) && area > 1e-8 && area > largest) largest = area;
+  }
+  return largest > 0 ? Math.max(1e-8, largest * 0.3) : 0;
 }
 
 export function touchesTreatmentDetailFace(faceAreas: number[], areaLimit: number) {

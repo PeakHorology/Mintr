@@ -8,7 +8,7 @@ import { faceHoleOvershootMm } from "@/lib/csgTree";
 import { cloneSketchPlane, isFaceHostedSketch, resolveSketchPlane, sketchBasisMatrix } from "@/lib/sketchPlane";
 import { isCylinderSketchPlane, wrapCircleRadialCylinder, wrapUvLoopRadialPrism } from "@/lib/sketchCylinder";
 import { densifyClosedPathUv } from "@/lib/sketchBrep";
-import { promoteWorkplaneSketchToPrimitive } from "@/lib/sketchPrimitivePromote";
+import { MIN_SAMPLED_CIRCLE_SIDES, promoteWorkplaneSketchToPrimitive } from "@/lib/sketchPrimitivePromote";
 import { closeOpenPathGaps, closedProfilesFromLegacy, materialOutlines, orderedSketchPaths as sharedOrderedSketchPaths, sketchLoopRegion, sketchProfileToDoc } from "@/lib/sketch";
 
 export function emptySketchProfile(): SketchProfile {
@@ -465,6 +465,16 @@ function polygonArea(points: readonly { x: number; z: number }[]) {
 }
 
 /** True when a closed path is a circle (4-bezier sketch circle or regular polygon on a circle). */
+/** A point along one step of an outline, `t` from 0 at its start to 1 at its end. */
+function sketchStepPoint(step: OrderedSketchPath["steps"][number], t: number) {
+  const forward = step.segment.startId === step.from.id;
+  const c1 = (forward ? step.from.handleOut : step.from.handleIn) ?? step.from;
+  const c2 = (forward ? step.to.handleIn : step.to.handleOut) ?? step.to;
+  const s = 1 - t;
+  const mix = (a: number, b: number, c: number, d: number) => s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * c + t * t * t * d;
+  return { x: mix(step.from.x, c1.x, c2.x, step.to.x), z: mix(step.from.z, c1.z, c2.z, step.to.z) };
+}
+
 export function circleFromClosedPath(path: OrderedSketchPath): { radius: number; centerX: number; centerZ: number } | null {
   if (!path.closed || path.points.length < 4) {
     return null;
@@ -476,20 +486,24 @@ export function circleFromClosedPath(path: OrderedSketchPath): { radius: number;
   if (radius < 0.01) {
     return null;
   }
-  const radialSpread = Math.max(...radii) - Math.min(...radii);
-  if (radialSpread > Math.max(0.05, radius * 0.02)) {
+  // Close is not round: an ellipse a tenth narrower one way was swapped for a circle.
+  const tolerance = Math.max(0.005, radius * 0.001);
+  if (Math.max(...radii) - Math.min(...radii) > tolerance) {
     return null;
   }
-  // Sketch circles are four cubics; polygons/line rings need enough sides to stay round.
+  // Sketch circles are four cubics; line rings need more sides than the Polygon tool draws.
   const curved = path.steps.every((step) => step.segment.kind === "bezier" || step.segment.kind === "smooth");
   if (curved && path.points.length === 4) {
+    // The four corners of a diamond are on a circle too; the curves between them must be as well.
+    const round = path.steps.every((step) => [0.25, 0.5, 0.75].every((t) => {
+      const point = sketchStepPoint(step, t);
+      return Math.abs(Math.hypot(point.x - centerX, point.z - centerZ) - radius) <= tolerance;
+    }));
+    if (!round) return null;
     return { radius, centerX, centerZ };
   }
-  if (!curved && path.steps.every((step) => step.segment.kind === "line") && path.points.length >= 12) {
-    // The corners of a square already sit on a circle. A fillet of about 1 mm only
-    // pulls those samples in by a fraction of a millimetre, so the radial spread
-    // stays inside the tolerance above and the pad was swapped for a cylinder.
-    // A 12-sided circle still fills about 95% of πr². A rounded rectangle does not.
+  if (!curved && path.steps.every((step) => step.segment.kind === "line") && path.points.length >= MIN_SAMPLED_CIRCLE_SIDES) {
+    // Points bunched at the corners of a rounded square sit on one circle too, but don't fill it.
     if (polygonArea(path.points) < Math.PI * radius * radius * 0.92) return null;
     return { radius, centerX, centerZ };
   }

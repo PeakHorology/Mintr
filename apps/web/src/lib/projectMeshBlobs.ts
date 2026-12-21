@@ -1,3 +1,4 @@
+import { is3mfPackage, lookup3mfPackage, remember3mfPackage, source3mfKeysIn, type ThreeMfSourcePackage } from "@/lib/threeMfSource";
 import type { EditorHistoryEntry, EditorHistoryMeshBlob } from "@/lib/editorHistory";
 import { meshGeometryKey, textContentKey } from "@/lib/meshContentHash";
 import type { WorkplaneShape } from "@/types/sketchforge";
@@ -39,6 +40,8 @@ export type StoredProjectRecord = {
   historyIndex?: number;
   /** Cursor entry of the newest save; may be ahead of the checkpoint. */
   historyHead?: EditorHistoryEntry;
+  /** Where the cursor entry sat in the editor's history when it was saved. */
+  historyHeadIndex?: number;
   historyKeys?: string[];
   blobKeys: string[];
 };
@@ -160,9 +163,34 @@ export function dehydrateShape(shape: WorkplaneShape, sink: MeshBlobSink, keys: 
   };
 }
 
+type DehydratedHistoryEntry = EditorHistoryEntry & {
+  /** Original 3MF files this step's parts came from, each stored once as a text of its own. */
+  source3mfRefs?: MeshBlobRef[];
+};
+
+/** One payload per file, so every step (and every save) reuses the key worked out the first time. */
+const packagePayloads = new WeakMap<ThreeMfSourcePackage, MeshPayload>();
+
+function packagePayload(source: ThreeMfSourcePackage) {
+  const known = packagePayloads.get(source);
+  if (known) return known;
+  const payload: MeshPayload = { positions: [], brepStep: JSON.stringify(source) };
+  packagePayloads.set(source, payload);
+  return payload;
+}
+
 export function dehydrateHistoryEntry(entry: EditorHistoryEntry, sink: MeshBlobSink, keys: Set<string>): EditorHistoryEntry {
+  const source3mfRefs = [...source3mfKeysIn(entry.shapes)].flatMap((key) => {
+    const source = lookup3mfPackage(key);
+    if (!source) return [];
+    const payload = packagePayload(source);
+    const ref = sink(payload, payload);
+    addRefKeys(ref, keys);
+    return [ref];
+  });
   return {
     ...entry,
+    ...(source3mfRefs.length ? { source3mfRefs } : {}),
     shapes: entry.shapes.map((shape) => dehydrateShape(shape, sink, keys)),
     ...(entry.meshVault
       ? {
@@ -170,7 +198,7 @@ export function dehydrateHistoryEntry(entry: EditorHistoryEntry, sink: MeshBlobS
             Object.entries(entry.meshVault).map(([path, blob]) => {
               const ref = sink(blob, blob);
               addRefKeys(ref, keys);
-              return [path, { positions: [], meshBlobRef: ref } as DehydratedVaultBlob];
+              return [path, { positions: [], ...(blob.lost ? { lost: blob.lost } : {}), meshBlobRef: ref } as DehydratedVaultBlob];
             }),
           ),
         }
@@ -184,6 +212,7 @@ export class MeshBlobHydrator {
   private readonly arrays = new Map<string, HydratedPayload>();
   private readonly stepByGeometry = new Map<string, { stepKey: string; stepLength: number }>();
   readonly missing = new Set<string>();
+  private readonly packagesRead = new Set<string>();
 
   constructor(private readonly blobs: Map<string, StoredMeshBlob>) {}
 
@@ -225,12 +254,19 @@ export class MeshBlobHydrator {
     return [...this.arrays.entries()].map(([key, payload]) => ({ key, ...payload, ...this.stepByGeometry.get(key) }));
   }
 
+  private lostIn(ref: MeshBlobRef): "mesh" | "exact" | null {
+    if (ref.g && this.missing.has(ref.g)) return "mesh";
+    return ref.s && this.missing.has(ref.s) ? "exact" : null;
+  }
+
   shape(shape: WorkplaneShape): WorkplaneShape {
     const mesh = shape.importedMesh as DehydratedMesh | undefined;
     let importedMesh = shape.importedMesh;
     if (mesh?.meshBlobRef) {
       const { meshBlobRef, ...meta } = mesh;
-      importedMesh = { ...meta, ...this.payload(meshBlobRef) };
+      const payload = this.payload(meshBlobRef);
+      const lost = this.lostIn(meshBlobRef);
+      importedMesh = { ...meta, ...payload, ...(lost ? { lost } : {}) };
     }
     return {
       ...shape,
@@ -247,7 +283,23 @@ export class MeshBlobHydrator {
     };
   }
 
-  historyEntry(entry: EditorHistoryEntry): EditorHistoryEntry {
+  private rememberPackage(ref: MeshBlobRef) {
+    if (!ref.s || this.packagesRead.has(ref.s)) return;
+    this.packagesRead.add(ref.s);
+    // Without it the part itself is still whole; only the file's slicer settings are gone.
+    const text = this.blobs.get(ref.s)?.text;
+    if (typeof text !== "string") return;
+    try {
+      const source: unknown = JSON.parse(text);
+      if (is3mfPackage(source) && !lookup3mfPackage(source.key)) remember3mfPackage(source);
+    } catch {
+      // Not readable: the same as not there.
+    }
+  }
+
+  historyEntry(stored: EditorHistoryEntry): EditorHistoryEntry {
+    const { source3mfRefs, ...entry } = stored as DehydratedHistoryEntry;
+    source3mfRefs?.forEach((ref) => this.rememberPackage(ref));
     return {
       ...entry,
       shapes: entry.shapes.map((shape) => this.shape(shape)),
@@ -256,7 +308,10 @@ export class MeshBlobHydrator {
             meshVault: Object.fromEntries(
               Object.entries(entry.meshVault).map(([path, blob]) => {
                 const ref = (blob as DehydratedVaultBlob).meshBlobRef;
-                return [path, ref ? this.payload(ref) : blob];
+                if (!ref) return [path, blob];
+                const payload = this.payload(ref);
+                const lost = this.lostIn(ref) ?? blob.lost;
+                return [path, { ...payload, ...(lost ? { lost } : {}) }];
               }),
             ),
           }
@@ -266,17 +321,59 @@ export class MeshBlobHydrator {
 }
 
 /**
+ * Whether part of a design could not be found when it was opened. Such a design must not replace a
+ * good file. A group with its parts is left out: its mesh is only a copy, made again from them.
+ */
+function partIsLost(shape: WorkplaneShape) {
+  const mesh = shape.importedMesh;
+  if (!mesh?.lost || shape.groupedShapes?.length) return false;
+  return mesh.lost === "mesh" ? mesh.positions.length === 0 : !mesh.brepStep;
+}
+
+export function designHasLostParts(shapes: readonly WorkplaneShape[]): boolean {
+  return shapes.some((shape) => partIsLost(shape) || designHasLostParts(shape.groupedShapes ?? []));
+}
+
+/** Fills lost parts from another copy of the design, only where that copy has the very same mesh. */
+export function fillLostParts(shapes: WorkplaneShape[], good: readonly WorkplaneShape[]): WorkplaneShape[] {
+  const byId = new Map<string, WorkplaneShape>();
+  const collect = (list: readonly WorkplaneShape[]) => list.forEach((shape) => {
+    byId.set(shape.id, shape);
+    collect(shape.groupedShapes ?? []);
+  });
+  collect(good);
+  const fill = (shape: WorkplaneShape): WorkplaneShape => {
+    const next = shape.groupedShapes ? { ...shape, groupedShapes: shape.groupedShapes.map(fill) } : shape;
+    const mesh = next.importedMesh;
+    if (!mesh || !partIsLost(next)) return next;
+    const source = byId.get(next.id)?.importedMesh;
+    const same = source && !source.lost && source.positions.length >= 9
+      && source.triangleCount === mesh.triangleCount
+      && source.baseWidth === mesh.baseWidth && source.baseDepth === mesh.baseDepth && source.baseHeight === mesh.baseHeight;
+    return same ? { ...next, importedMesh: source } : next;
+  };
+  return shapes.map(fill);
+}
+
+/**
  * Fold the newest cursor entry into the last full checkpoint. Undo/redo land on an entry the
  * checkpoint already has; a new edit is appended after the checkpoint cursor (dropping its redo
  * tail, as the editor did). Entries made between checkpoints other than the head are lost.
+ * `headIndex` tells an undo from a new edit that happens to end up looking like an older step.
  */
 export function mergeHistoryHead(
   history: EditorHistoryEntry[] | undefined,
   historyIndex: number | undefined,
   head: EditorHistoryEntry | undefined,
+  headIndex?: number,
 ): { history: EditorHistoryEntry[] | undefined; historyIndex: number | undefined } {
   if (!head) return { history, historyIndex };
   if (!history?.length) return { history: [head], historyIndex: 0 };
+  if (headIndex !== undefined && headIndex >= 0) {
+    if (history[headIndex]?.fingerprint === head.fingerprint) return { history, historyIndex: headIndex };
+    const kept = [...history.slice(0, headIndex), head];
+    return { history: kept, historyIndex: kept.length - 1 };
+  }
   const index = Math.min(Math.max(0, historyIndex ?? history.length - 1), history.length - 1);
   if (history[index]?.fingerprint === head.fingerprint) return { history, historyIndex: index };
   const found = history.findIndex((entry) => entry.fingerprint === head.fingerprint);
@@ -310,7 +407,7 @@ export function migrateLegacyProjectRecord(legacy: LegacyProjectRecord) {
 export function hydrateStoredProjectRecord(record: StoredProjectRecord, blobs: Map<string, StoredMeshBlob>) {
   const hydrator = new MeshBlobHydrator(blobs);
   const shapes = record.shapes.map((shape) => hydrator.shape(shape));
-  const merged = mergeHistoryHead(record.history, record.historyIndex, record.historyHead);
+  const merged = mergeHistoryHead(record.history, record.historyIndex, record.historyHead, record.historyHeadIndex);
   const history = merged.history?.map((entry) => hydrator.historyEntry(entry));
   return {
     revision: record.revision,

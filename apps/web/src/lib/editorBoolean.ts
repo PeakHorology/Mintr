@@ -1,3 +1,4 @@
+import { meshDataToManifoldMesh } from "@/lib/manifoldMesh";
 import type { ManifoldToplevel } from "manifold-3d";
 import { ADDITION, Brush, Evaluator, HOLLOW_INTERSECTION, INTERSECTION, SUBTRACTION, type CSGOperation } from "three-bvh-csg";
 import * as THREE from "three";
@@ -78,6 +79,7 @@ import {
   meshAabb,
   meshForShape,
   shapeAabb,
+  importedMeshPoseKey,
 } from "@/lib/editorShapeMesh";
 import { MIN_SHAPE_DIMENSION, cleanModelDimension } from "@/lib/modelDimension";
 import { canSeparateThreadScrew, separateThreadScrewParts, solidThreadShape } from "@/lib/threadShape";
@@ -568,12 +570,117 @@ export function separateMeshParts(shape: WorkplaneShape) {
     .filter((part): part is WorkplaneShape => Boolean(part));
 }
 
+/**
+ * How many separate pieces a mesh has: the same count as `meshFaceComponents(mesh).length`,
+ * without a text key per corner. Selecting or nudging a million-triangle scan counted its pieces
+ * (for the Separate button) with three million text keys, freezing Mintr for almost two seconds.
+ */
+export function meshFaceComponentCount(mesh: MeshData, tolerance = SEPARATE_PARTS_VERTEX_TOLERANCE) {
+  const faceCount = mesh.faces.length;
+  if (faceCount === 0) return 0;
+  const vertexCount = mesh.vertices.length;
+  // `+ 0` makes -0 and 0 one spot, as the text key did; NaN matches NaN below for the same reason.
+  const qx = new Float64Array(vertexCount);
+  const qy = new Float64Array(vertexCount);
+  const qz = new Float64Array(vertexCount);
+  for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+    const [x, y, z] = mesh.vertices[vertex];
+    qx[vertex] = Math.round(x / tolerance) + 0;
+    qy[vertex] = Math.round(y / tolerance) + 0;
+    qz[vertex] = Math.round(z / tolerance) + 0;
+  }
+  const same = (a: number, b: number) => a === b || (a !== a && b !== b);
+  let size = 1;
+  while (size < vertexCount * 2) size <<= 1;
+  const mask = size - 1;
+  const slotVertex = new Int32Array(size).fill(-1);
+  const spot = new Int32Array(vertexCount);
+  let spots = 0;
+  const slotSpot = new Int32Array(size);
+  for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+    const x = qx[vertex];
+    const y = qy[vertex];
+    const z = qz[vertex];
+    let hash = Math.imul((x | 0) ^ ((x / 4294967296) | 0), 73856093);
+    hash ^= Math.imul((y | 0) ^ ((y / 4294967296) | 0), 19349663);
+    hash ^= Math.imul((z | 0) ^ ((z / 4294967296) | 0), 83492791);
+    let slot = (hash ^ (hash >>> 15)) & mask;
+    for (;;) {
+      const held = slotVertex[slot];
+      if (held < 0) {
+        slotVertex[slot] = vertex;
+        slotSpot[slot] = spots;
+        spot[vertex] = spots;
+        spots += 1;
+        break;
+      }
+      if (same(qx[held], x) && same(qy[held], y) && same(qz[held], z)) {
+        spot[vertex] = slotSpot[slot];
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+  // Faces touching one spot are one piece: join each face's corners, then count what is left.
+  const parent = new Int32Array(spots);
+  for (let index = 0; index < spots; index += 1) parent[index] = index;
+  const root = (start: number) => {
+    let node = start;
+    while (parent[node] !== node) {
+      parent[node] = parent[parent[node]];
+      node = parent[node];
+    }
+    return node;
+  };
+  const used = new Uint8Array(spots);
+  for (let face = 0; face < faceCount; face += 1) {
+    const [a, b, c] = mesh.faces[face];
+    const ra = root(spot[a]);
+    const rb = root(spot[b]);
+    const rc = root(spot[c]);
+    parent[rb] = ra;
+    parent[root(rc)] = ra;
+    used[spot[a]] = 1;
+  }
+  let pieces = 0;
+  const counted = new Uint8Array(spots);
+  for (let index = 0; index < spots; index += 1) {
+    if (!used[index]) continue;
+    const top = root(index);
+    if (!counted[top]) {
+      counted[top] = 1;
+      pieces += 1;
+    }
+  }
+  return pieces;
+}
+
+/**
+ * Piece counts of imported meshes, per mesh and pose: moving a part does not change its pieces.
+ * Keyed by the corner list itself, since undo hands back a new mesh object around the same corners.
+ */
+const importedPartCountCache = new WeakMap<object, { indices: unknown; poses: Map<string, number> }>();
+
 export function separablePartCount(shape: WorkplaneShape) {
   if (shape.locked || shape.hole) return 0;
   if (shape.kind === "thread") return canSeparateThreadScrew(shape) ? 2 : 0;
   if (shape.groupedShapes?.length && !shape.importedMesh) return shape.groupedShapes.length;
-  const mesh = meshForShape(shape);
-  return meshFaceComponents(mesh).length;
+  const imported = shapeUsesImportedMesh(shape) ? shape.importedMesh : null;
+  const poseKey = imported ? importedMeshPoseKey(shape) : "";
+  let entry = imported ? importedPartCountCache.get(imported.positions) : undefined;
+  if (imported && entry?.indices !== imported.indices) entry = undefined;
+  const cached = entry?.poses.get(poseKey);
+  if (cached !== undefined) return cached;
+  const count = meshFaceComponentCount(meshForShape(shape));
+  if (imported) {
+    if (!entry) {
+      entry = { indices: imported.indices, poses: new Map() };
+      importedPartCountCache.set(imported.positions, entry);
+    }
+    if (entry.poses.size >= 16) entry.poses.clear();
+    entry.poses.set(poseKey, count);
+  }
+  return count;
 }
 
 export function separateShapeParts(shape: WorkplaneShape) {
@@ -672,70 +779,97 @@ function rangesOverlap(a: { min: number; max: number }, b: { min: number; max: n
   return Math.min(a.max, b.max) - Math.max(a.min, b.min) > 0.01;
 }
 
+/** Holes whose slope would change if they were made longer. Their exact ends cut correctly as they are. */
+function holeTapers(hole: WorkplaneShape) {
+  if (hole.reshape || hole.kind === "pyramid" || hole.kind === "wedge") return true;
+  return hole.kind === "cone" && Math.abs(coneUnitTopScale(hole) - coneUnitBaseScale(hole)) > 1e-6;
+}
+
+type Extent = { min: number; max: number };
+
 /**
- * A hole whose end face lands on the solid's skin does not punch through a mesh boolean.
+ * How far one end of a hole has to grow to clear a skin it sits on, or 0. It never grows into another
+ * part: past a gap it stops halfway across, and where another part carries on there it stays exact.
+ * `others` are the extents along the same direction of the parts the hole lines up with.
+ */
+function flushGrowth(hole: Extent, others: Extent[], atMax: boolean, wanted: (solid: Extent, past: number) => number) {
+  const end = atMax ? hole.max : -hole.min;
+  let grow = 0;
+  let room = Number.POSITIVE_INFINITY;
+  for (const solid of others) {
+    const far = atMax ? solid.max : -solid.min;
+    const near = atMax ? solid.min : -solid.max;
+    const past = end - far;
+    // Only a hole that comes from inside the part ends on this skin; one that starts here does not.
+    if (past >= -FLUSH_CUT_FACE_MM && past <= 0.001 && (atMax ? hole.min < solid.max : hole.max > solid.min)) {
+      if (end - near > FLUSH_CUT_FACE_MM) grow = Math.max(grow, wanted(solid, past));
+      continue;
+    }
+    if (past < 0) room = Math.min(room, Math.max(0, near - end) / 2);
+  }
+  return Math.min(grow, room);
+}
+
+/**
+ * A hole whose end face lands on the solid's skin does not always punch through a mesh boolean.
  * Grow that end along the cut axis only — the hole's width and depth stay exact.
- * Stored dimensions are unchanged; this copy is for the boolean only.
+ * Stored dimensions are unchanged; this copy is for the boolean only. Preparing a prepared hole
+ * again changes nothing.
  */
 export function punchThroughCutter(hole: WorkplaneShape, solids: WorkplaneShape[]): WorkplaneShape {
   if (!hole.hole || solids.length === 0 || !AXIAL_CUTTER_KINDS.has(hole.kind)) {
     return hole;
   }
-  const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(shapeRotationQuaternion(hole));
+  const quaternion = shapeRotationQuaternion(hole);
+  const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternion);
   if (axis.lengthSq() < 1e-8) {
     return hole;
   }
-  const tangent = new THREE.Vector3()
-    .crossVectors(axis, Math.abs(axis.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0))
-    .normalize();
-  const bitangent = new THREE.Vector3().crossVectors(axis, tangent).normalize();
+  // The hole's own sides, so each one that is flush can be moved by itself.
+  const across = new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion);
+  const along = new THREE.Vector3(0, 0, 1).applyQuaternion(quaternion);
   const holeAxis = extentAlong(hole, axis);
-  const holeU = extentAlong(hole, tangent);
-  const holeV = extentAlong(hole, bitangent);
-  let growMin = 0;
-  let growMax = 0;
-  let flushSide = false;
-  for (const solid of solids) {
-    if (solid.hole || solid.hidden) continue;
-    const solidU = extentAlong(solid, tangent);
-    const solidV = extentAlong(solid, bitangent);
-    if (!rangesOverlap(holeU, solidU) || !rangesOverlap(holeV, solidV)) {
-      continue;
-    }
-    const solidAxis = extentAlong(solid, axis);
-    if (rangesOverlap(holeAxis, solidAxis) && [
-      [holeU.min, solidU.min], [holeU.max, solidU.max], [holeV.min, solidV.min], [holeV.max, solidV.max],
-    ].some(([a, b]) => Math.abs(a - b) <= FLUSH_CUT_FACE_MM)) {
-      flushSide = true;
-    }
-    const overshoot = faceHoleOvershootMm(Math.max(hole.height, solidAxis.max - solidAxis.min));
-    if (Math.abs(holeAxis.min - solidAxis.min) <= FLUSH_CUT_FACE_MM && holeAxis.max > solidAxis.min + FLUSH_CUT_FACE_MM) {
-      growMin = Math.max(growMin, overshoot);
-    }
-    if (Math.abs(holeAxis.max - solidAxis.max) <= FLUSH_CUT_FACE_MM && holeAxis.min < solidAxis.max - FLUSH_CUT_FACE_MM) {
-      growMax = Math.max(growMax, overshoot);
-    }
-  }
+  const holeU = extentAlong(hole, across);
+  const holeV = extentAlong(hole, along);
+  const parts = solids
+    .filter((solid) => !solid.hole && !solid.hidden)
+    .map((solid) => ({ y: extentAlong(solid, axis), u: extentAlong(solid, across), v: extentAlong(solid, along) }));
+  const over = parts.filter((part) => rangesOverlap(holeU, part.u) && rangesOverlap(holeV, part.v)).map((part) => part.y);
+  const overshoot = (solid: Extent) => faceHoleOvershootMm(Math.max(hole.height, solid.max - solid.min));
+  const tapers = holeTapers(hole);
+  const growMin = tapers ? 0 : flushGrowth(holeAxis, over, false, overshoot);
+  const growMax = tapers ? 0 : flushGrowth(holeAxis, over, true, overshoot);
+
+  const besideU = parts.filter((part) => rangesOverlap(holeAxis, part.y) && rangesOverlap(holeV, part.v)).map((part) => part.u);
+  const besideV = parts.filter((part) => rangesOverlap(holeAxis, part.y) && rangesOverlap(holeU, part.u)).map((part) => part.v);
+  const sideGrow = (_solid: Extent, past: number) => FLUSH_CUT_SIDE_GROW_MM - past;
   // A thread keeps its exact pitch diameter.
-  const side = flushSide && hole.kind !== "thread" ? FLUSH_CUT_SIDE_GROW_MM * 2 : 0;
-  const widened = side > 0
-    ? { width: shapeWidth(hole) + side, depth: shapeDepth(hole) + side, size: Math.max(shapeWidth(hole), shapeDepth(hole)) + side }
-    : {};
-  if (growMin === 0 && growMax === 0) {
-    return side > 0 ? { ...hole, ...widened } : hole;
-  }
+  const fixedSides = hole.kind === "thread";
+  let sides = fixedSides ? [0, 0, 0, 0] : [
+    flushGrowth(holeU, besideU, false, sideGrow), flushGrowth(holeU, besideU, true, sideGrow),
+    flushGrowth(holeV, besideV, false, sideGrow), flushGrowth(holeV, besideV, true, sideGrow),
+  ];
+  // A round hole stays round.
+  if (["cylinder", "cone", "tube", "ring", "gear"].includes(hole.kind)) sides = sides.map(() => Math.max(...sides));
+  const [minU, maxU, minV, maxV] = sides;
+  if (growMin + growMax + minU + maxU + minV + maxV < 1e-9) return hole;
+
+  const width = shapeWidth(hole) + minU + maxU;
+  const depth = shapeDepth(hole) + minV + maxV;
   const height = hole.height + growMin + growMax;
-  const shift = (growMax - growMin) / 2;
-  const center = new THREE.Vector3(hole.x, (hole.elevation ?? 0) + hole.height / 2, hole.z).addScaledVector(axis, shift);
-  const grown = {
+  const center = new THREE.Vector3(hole.x, (hole.elevation ?? 0) + hole.height / 2, hole.z)
+    .addScaledVector(axis, (growMax - growMin) / 2)
+    .addScaledVector(across, (maxU - minU) / 2)
+    .addScaledVector(along, (maxV - minV) / 2);
+  const grown: WorkplaneShape = {
     ...hole,
-    ...widened,
+    ...(minU + maxU + minV + maxV > 0 ? { width, depth, size: Math.max(width, depth) } : {}),
     x: center.x,
     z: center.z,
     elevation: center.y - height / 2,
     height,
   };
-  if (hole.kind === "thread" && hole.threadSpec) {
+  if (growMin + growMax > 0 && hole.kind === "thread" && hole.threadSpec) {
     // A longer thread is built, not a stretched one, so the pitch stays true.
     const length = (hole.threadSpec.length ?? hole.height) + growMin + growMax;
     return solidThreadShape({ ...grown, threadSpec: { ...hole.threadSpec, length } });
@@ -1104,6 +1238,24 @@ export function cutterTouchedTriangleCount(mesh: MeshData, cutters: WorkplaneSha
   }, 0);
 }
 
+/** A basic shape with nothing done to it, so its size and kind alone say what it is. */
+function isUntouchedPrimitive(shape: WorkplaneShape) {
+  return !(shape.radius && shape.radius > 0)
+    && !shape.reshape
+    && !shape.cadBrep
+    && !shape.groupedShapes?.length
+    && !shape.edgeTreatments?.length
+    && !shape.features?.length
+    && !shape.surfaceTexture
+    // A sketched rectangle is a box that still carries the mesh it was drawn as.
+    && !(shape.importedMesh && !(shape.kind === "box" && shape.sketchProfile));
+}
+
+function isPlainBox(shape: WorkplaneShape) {
+  return shape.kind === "box" && isUntouchedPrimitive(shape);
+}
+
+/** An untouched, straight box. Anything else has to be cut as the shape it really is. */
 export function isAxisAlignedBoxCutter(shape: WorkplaneShape) {
   const rotation = Math.abs(normalizeDegrees(shape.rotation));
   const rotationX = Math.abs(normalizeDegrees(shape.rotationX ?? 0));
@@ -1111,7 +1263,7 @@ export function isAxisAlignedBoxCutter(shape: WorkplaneShape) {
   const straightY = rotation < 0.001 || Math.abs(rotation - 180) < 0.001 || Math.abs(rotation - 360) < 0.001;
   const straightX = rotationX < 0.001 || Math.abs(rotationX - 180) < 0.001 || Math.abs(rotationX - 360) < 0.001;
   const straightZ = rotationZ < 0.001 || Math.abs(rotationZ - 180) < 0.001 || Math.abs(rotationZ - 360) < 0.001;
-  return shape.kind === "box" && straightX && straightY && straightZ;
+  return isPlainBox(shape) && straightX && straightY && straightZ;
 }
 
 export type ClipPlane = { axis: 0 | 1 | 2; value: number; keepGreater: boolean };
@@ -1684,31 +1836,6 @@ export function mergedSolidMeshData(solids: WorkplaneShape[]) {
   return mergedSolidMesh;
 }
 
-export function meshDataToManifoldMesh(runtime: ManifoldToplevel, mesh: MeshData) {
-  const vertProperties = new Float32Array(mesh.vertices.length * 3);
-  mesh.vertices.forEach(([x, y, z], index) => {
-    vertProperties[index * 3] = x;
-    vertProperties[index * 3 + 1] = y;
-    vertProperties[index * 3 + 2] = z;
-  });
-
-  const triVerts = new Uint32Array(mesh.faces.length * 3);
-  mesh.faces.forEach(([a, b, c], index) => {
-    triVerts[index * 3] = a;
-    triVerts[index * 3 + 1] = b;
-    triVerts[index * 3 + 2] = c;
-  });
-
-  const manifoldMesh = new runtime.Mesh({
-    numProp: 3,
-    vertProperties,
-    triVerts,
-    tolerance: 0.001,
-  });
-  manifoldMesh.merge();
-  return manifoldMesh;
-}
-
 export function boxBoundsToManifold(runtime: ManifoldToplevel, bounds: Cuboid, created: ManifoldSolid[]) {
   const width = bounds.maxX - bounds.minX;
   const height = bounds.maxY - bounds.minY;
@@ -1767,7 +1894,8 @@ export function primitiveManifoldForShape(runtime: ManifoldToplevel, shape: Work
   const width = shapeWidth(shape);
   const depth = shapeDepth(shape);
   const height = shape.height;
-  if (width <= 0.0001 || depth <= 0.0001 || height <= 0.0001) {
+  // A rounded, sloped or edited part is cut from its real mesh.
+  if (width <= 0.0001 || depth <= 0.0001 || height <= 0.0001 || !isUntouchedPrimitive(shape)) {
     return null;
   }
 
@@ -2247,7 +2375,7 @@ export async function manifoldUnionMeshShape(selection: WorkplaneShape[]): Promi
 const ANALYTIC_SOLID_KINDS = new Set(["box", "sphere", "cylinder", "cone"]);
 
 function shapeHasAnalyticSolid(shape: WorkplaneShape) {
-  return ANALYTIC_SOLID_KINDS.has(shape.kind) && !shape.importedMesh && !shape.groupedShapes?.length;
+  return ANALYTIC_SOLID_KINDS.has(shape.kind) && !shape.importedMesh && isUntouchedPrimitive(shape);
 }
 
 async function manifoldUnionFromRuntime(
@@ -2627,9 +2755,10 @@ export function importedBooleanMeshShape(selection: WorkplaneShape[]): Workplane
 }
 
 export function boxedBooleanMeshShape(selection: WorkplaneShape[]): WorkplaneShape | null {
-  const solids = selection.filter((shape) => !shape.hole && shape.kind === "box" && !shape.locked);
-  const holes = selection.filter((shape) => shape.hole && shape.kind === "box");
-  if (solids.length === 0 || holes.length === 0) {
+  const solids = selection.filter((shape) => !shape.hole && !shape.locked);
+  const holes = selection.filter((shape) => shape.hole);
+  // Working from sizes alone would lose a slope or a rounded corner.
+  if (solids.length === 0 || holes.length === 0 || ![...solids, ...holes].every(isAxisAlignedBoxCutter)) {
     return null;
   }
 
@@ -2863,26 +2992,40 @@ export function hollowClipMeshShape(selection: WorkplaneShape[]): WorkplaneShape
   };
 }
 
+/** Whether a point is inside a hole that bulges everywhere, or null for a hole that may have a hollow or a slope. */
+function convexHoleTest(hole: WorkplaneShape): ((point: Vec3) => boolean) | null {
+  const round = hole.kind === "cylinder" || hole.kind === "sphere";
+  if (hole.kind !== "box" && !round) return null;
+  if (!isUntouchedPrimitive(hole)) return null;
+  const inverse = shapeRotationQuaternion(hole).invert();
+  const center = new THREE.Vector3(hole.x, (hole.elevation ?? 0) + hole.height / 2, hole.z);
+  const half = [shapeWidth(hole) / 2, hole.height / 2, shapeDepth(hole) / 2];
+  // Flat sides sit inside the circle they are drawn in.
+  const flat = hole.kind === "cylinder" ? Math.cos(Math.PI / (resolveShapeSides(hole.kind, hole.sides) ?? 192)) : 0.998;
+  const local = new THREE.Vector3();
+  return ([x, y, z]) => {
+    local.set(x, y, z).sub(center).applyQuaternion(inverse);
+    const nx = local.x / half[0];
+    const ny = local.y / half[1];
+    const nz = local.z / half[2];
+    if (hole.kind === "sphere") return Math.hypot(nx, ny, nz) <= flat;
+    const slack = (index: number) => 1 + POINT_TOLERANCE / half[index];
+    if (Math.abs(ny) > slack(1)) return false;
+    return hole.kind === "cylinder" ? Math.hypot(nx, nz) <= flat : Math.abs(nx) <= slack(0) && Math.abs(nz) <= slack(2);
+  };
+}
+
+/**
+ * True only when it is certain nothing is left: each part has every corner inside one hole with no
+ * hollow in it. Anything less sure is a cut that failed, and the parts must stay.
+ */
 export function cutFullyConsumesSolids(selection: WorkplaneShape[]) {
   const solids = selection.filter((shape) => !shape.hole && !shape.locked);
-  const holes = selection.filter((shape) => shape.hole).map(paddedCutterShape);
-  if (solids.length === 0 || holes.length === 0) {
-    return false;
-  }
-
-  const sourceMesh = mergedSolidMeshData(solids);
-  if (sourceMesh.faces.length === 0 || !hasSolidHoleOverlap(solids, holes)) {
-    return false;
-  }
-
-  return sourceMesh.faces.every(([ai, bi, ci]) => {
-    const triangle = [sourceMesh.vertices[ai], sourceMesh.vertices[bi], sourceMesh.vertices[ci]];
-    const centroid: Vec3 = [
-      (triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3,
-      (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3,
-      (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3,
-    ];
-    return holes.some((hole) => pointInsideHoleShape(centroid, hole));
+  const tests = selection.flatMap((shape) => (shape.hole ? convexHoleTest(shape) ?? [] : []));
+  if (solids.length === 0 || tests.length === 0) return false;
+  return solids.every((solid) => {
+    const { vertices } = meshForShape(solid);
+    return vertices.length > 0 && tests.some((inside) => vertices.every(inside));
   });
 }
 
@@ -3713,7 +3856,7 @@ function hasStaggeredUnion(group: WorkplaneShape): boolean {
   const children = (group.groupedShapes ?? []).filter((child) => !child.suppressed && !child.csg?.suppressed);
   const op = group.csg?.op ?? inferCsgOp(group);
   const solids = children.filter((child) => !child.hole);
-  if (op === "union" && solids.length >= 4 && solids.every((child) => !child.importedMesh && !child.groupedShapes?.length)) return true;
+  if (op === "union" && solids.length >= 4 && solids.every((child) => !child.importedMesh)) return true;
   return children.some((child) => Boolean(child.groupedShapes?.length) && hasStaggeredUnion(child));
 }
 
@@ -3760,6 +3903,32 @@ export function hasNonZeroRotation(shape: WorkplaneShape) {
   const rotationX = Math.abs(normalizeDegrees(shape.rotationX ?? 0));
   const rotationZ = Math.abs(normalizeDegrees(shape.rotationZ ?? 0));
   return [rotation, rotationX, rotationZ].some((value) => value > 0.001 && Math.abs(value - 360) > 0.001);
+}
+
+function importedTriangleTotal(shapes: WorkplaneShape[]): number {
+  return shapes.reduce((total, shape) => total + (shape.groupedShapes?.length && !shape.importedMesh
+    ? importedTriangleTotal(shape.groupedShapes)
+    : shape.importedMesh?.triangleCount ?? 0), 0);
+}
+
+/**
+ * What Group says when it cannot finish. Every message starts "Could not", so it shows even with
+ * only failures turned on: "That hole did not cut through" was filtered out, and Group on a big
+ * scan looked like it did nothing. A part past this computer's cutting limit says so, because
+ * "check that it overlaps" sent people hunting for a problem that was not there.
+ */
+export function groupFailureNotice({ hasSolid, hasHole, triangles, limit }: {
+  hasSolid: boolean;
+  hasHole: boolean;
+  triangles: number;
+  limit: number;
+}) {
+  if (triangles > limit) {
+    return `Could not ${hasSolid && hasHole ? "cut that hole" : "join these parts"}: they have ${triangles.toLocaleString("en-US")} triangles, and this computer can cut up to ${limit.toLocaleString("en-US")}. Use Reduce File Size on the big part, then try Group again.`;
+  }
+  return hasSolid && hasHole
+    ? "Could not cut that hole. Check that it overlaps the solid, then try Group again."
+    : "Could not join these parts. Make sure they overlap, then try Group again.";
 }
 
 export async function buildGroupedShapeFromSelection(groupable: WorkplaneShape[]): Promise<GroupBuildResult> {
@@ -3852,9 +4021,12 @@ export async function buildGroupedShapeFromSelection(groupable: WorkplaneShape[]
     hasHole,
     hasImportedMesh,
     consumed,
-    failureNotice: hasSolid && hasHole
-      ? "That hole did not cut through. Check that it overlaps the solid, then Group again."
-      : "Could not join these parts. Make sure they overlap, then try Group again.",
+    failureNotice: groupFailureNotice({
+      hasSolid,
+      hasHole,
+      triangles: importedTriangleTotal(booleanSelection),
+      limit: IMPORTED_EXACT_BOOLEAN_TRIANGLE_LIMIT,
+    }),
     leftOutShapes,
     qualityNotice: mixedGroupLeftOutNotice(leftOutShapes) ?? occtMeshFallbackNotice({
       skipOcct: skipLiveOcct,

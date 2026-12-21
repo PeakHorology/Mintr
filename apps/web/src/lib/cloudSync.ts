@@ -40,15 +40,19 @@ export type CloudEntry = {
   conflict?: boolean;
 };
 
+/** One of iCloud's own leftover versions. `id` is made from its contents, so it names exactly this version. */
+export type CloudConflict = { id: string; text: string };
+
 /** What the native plugin offers. `ifModified` makes a write fail with "changed" if the file moved on. */
 export type CloudPlugin = {
   status(): Promise<{ available: boolean; isMac?: boolean }>;
   list(): Promise<{ files: CloudEntry[] }>;
-  read(options: { name: string }): Promise<{ text: string; modified: number; conflicts?: string[] }>;
+  /** `conflicts` holds the leftover versions that could be read. Any that couldn't stay with iCloud. */
+  read(options: { name: string }): Promise<{ text: string; modified: number; conflicts?: CloudConflict[] }>;
   /** `ifModified: null` means the file must not exist yet; a number means it must still have that stamp. */
   write(options: { name: string; text: string; ifModified?: number | null }): Promise<{ modified: number; size: number }>;
-  /** Marks iCloud's own leftover versions of a file as dealt with. */
-  resolveConflicts(options: { name: string }): Promise<unknown>;
+  /** Marks these leftover versions of a file as dealt with. Every other version is left alone. */
+  resolveConflicts(options: { name: string; ids: string[] }): Promise<unknown>;
   // Added after the first version of the app. Without them, folders, deletes and renames stay put.
   /** The library file. `text` is null when there is none yet; `downloaded` is false while it's still coming down. */
   readLibrary?(): Promise<{ text: string | null; modified: number | null; downloaded: boolean }>;
@@ -81,7 +85,11 @@ export type CloudHost<T> = {
   textFor(id: string): Promise<string | null>;
   /** Reads a file's text. Null when it can't be read here (damaged, or locked with an unknown password). */
   read(text: string): Promise<ReadDesign<T> | null>;
-  /** Takes a design in. For "copy" the host gives it a new id and name. Returns the id it ended up under. */
+  /**
+   * Takes a design in. For "copy" the host gives it a new id and name. Returns the id it ended up
+   * under once it is saved on this device, or null when it couldn't be. After an id comes back,
+   * the version in iCloud may be replaced or cleared.
+   */
   apply(design: ReadDesign<T>, mode: ApplyMode): Promise<string | null> | string | null;
   // The library side. All or none.
   library?(): LibraryView;
@@ -193,6 +201,21 @@ export function agreedName(record: CloudRecord, nameHere: string): string | null
 /** The name a copy of the other device's version gets. */
 export function otherDeviceCopyName(name: string) {
   return `${name} (other device)`;
+}
+
+/** The id for a copy of the other device's version: the same version always gives the same one. */
+export function cloudCopyId(id: string, revision: number) {
+  return `${id}-other-${revision}`;
+}
+
+/** True when the design list saved on this device has this design in it. */
+export function projectListHolds(saved: string | null, id: string) {
+  try {
+    const list = JSON.parse(saved ?? "[]") as unknown;
+    return Array.isArray(list) && list.some((item) => (item as { id?: unknown } | null)?.id === id);
+  } catch {
+    return false;
+  }
 }
 
 function isChangedError(error: unknown) {
@@ -331,6 +354,9 @@ export async function runCloudSync<T>(
   // Designs taken in on this run. The page may not show their new revision yet, so they are never
   // sent straight back up: that could put the older version over the file just loaded.
   const takenIn = new Set<string>();
+  // Designs whose file holds something this device hasn't been able to keep yet: it couldn't be
+  // read, or its copy couldn't be saved. Nothing is written over such a file; the next run tries again.
+  const held = new Set<string>();
 
   const library = await agreeLibrary(plugin, host, state, report, now);
   const gone = library.gone;
@@ -339,16 +365,27 @@ export async function runCloudSync<T>(
   const byName = new Map(files.filter((file) => isDesignFile(file.name)).map((file) => [file.name.toLowerCase(), file]));
   const ownerOf = (name: string) => Object.entries(state.files).find(([, record]) => record.name.toLowerCase() === name.toLowerCase())?.[0];
 
-  // Takes in iCloud's own leftover versions of a file as copies, then clears them.
-  const takeInLeftovers = async (name: string, leftovers: string[] | undefined) => {
-    if (!leftovers?.length) return;
-    for (const text of leftovers) {
+  const apply = async (design: ReadDesign<T>, mode: ApplyMode) => {
+    try {
+      return await host.apply(design, mode);
+    } catch {
+      return null;
+    }
+  };
+
+  // Takes in iCloud's own leftover versions of a file as copies, then clears the ones that were
+  // saved. One that can't be read or saved yet stays with iCloud and is tried again next run.
+  const takeInLeftovers = async (name: string, leftovers: CloudConflict[] | undefined) => {
+    const saved: string[] = [];
+    for (const { id, text } of leftovers ?? []) {
       const design = await host.read(text).catch(() => null);
       if (!design) continue;
-      const copyId = await host.apply(design, "copy");
-      if (copyId) report.keptBoth.push(design.name);
+      const copyId = await apply(design, "copy");
+      if (!copyId) continue;
+      saved.push(id);
+      report.keptBoth.push(design.name);
     }
-    await plugin.resolveConflicts({ name }).catch(() => undefined);
+    if (saved.length) await plugin.resolveConflicts({ name, ids: saved }).catch(() => undefined);
   };
 
   // 1. Pull: files that are new or changed since this device last saw them.
@@ -364,11 +401,13 @@ export async function runCloudSync<T>(
       read = await plugin.read({ name: file.name });
     } catch {
       report.skipped.push(file.name);
+      if (ownerId) held.add(ownerId);
       continue;
     }
     const design = await host.read(read.text).catch(() => null);
     if (!design) {
       report.skipped.push(file.name);
+      if (ownerId) held.add(ownerId);
       continue;
     }
     // The file's own id wins over the name it was found under: a renamed file is still its design.
@@ -387,7 +426,7 @@ export async function runCloudSync<T>(
       // A design this device doesn't have. A file that hasn't changed since it was last seen is
       // one deleted here before deletes travelled, so it stays away.
       if (known && known.modified === read.modified) continue;
-      const appliedId = await host.apply(design, "new");
+      const appliedId = await apply(design, "new");
       if (appliedId) {
         takenIn.add(appliedId);
         state.files[appliedId] = { name: file.name, modified: read.modified, revision: design.revision, title: design.name };
@@ -404,11 +443,11 @@ export async function runCloudSync<T>(
       const renamedThere = agreed !== null && design.name !== agreed;
       if (design.name !== mine.name && renamedThere && !renamedHere) {
         if (host.isBusy(id)) continue;
-        const appliedId = await host.apply(design, "update");
-        if (appliedId) {
-          takenIn.add(appliedId);
-          report.loaded.push(design.name);
-        }
+        const appliedId = await apply(design, "update");
+        // Not taken in: the record keeps the old name too, so the old one isn't sent back up.
+        if (!appliedId) continue;
+        takenIn.add(appliedId);
+        report.loaded.push(design.name);
       }
       // If it was renamed here, the record keeps the file's name so the push below sends this one.
       state.files[id] = { name: file.name, modified: read.modified, revision: mine.revision, title: design.name };
@@ -424,7 +463,7 @@ export async function runCloudSync<T>(
       state.files[id] = { ...known!, name: file.name, modified: read.modified };
     } else if (!changedHere) {
       if (host.isBusy(id)) continue; // Loaded once it's closed, by a later run.
-      const appliedId = await host.apply(design, "update");
+      const appliedId = await apply(design, "update");
       if (appliedId) {
         takenIn.add(appliedId);
         state.files[id] = { name: file.name, modified: read.modified, revision: design.revision, title: design.name };
@@ -432,8 +471,12 @@ export async function runCloudSync<T>(
       }
     } else {
       // Both changed. The other device's version becomes a copy; this one goes up over the file below.
-      const copyId = await host.apply(design, "copy");
-      if (copyId) report.keptBoth.push(mine.name);
+      const copyId = await apply(design, "copy");
+      if (!copyId) {
+        held.add(id);
+        continue;
+      }
+      report.keptBoth.push(mine.name);
       state.files[id] = { name: file.name, modified: read.modified, revision: known?.revision ?? -1, title: known?.title };
     }
     await takeInLeftovers(file.name, read.conflicts);
@@ -443,7 +486,7 @@ export async function runCloudSync<T>(
   const taken = new Set([...byName.keys(), ...Object.values(state.files).map((record) => record.name.toLowerCase())]);
   for (const design of local().values()) {
     const record = state.files[design.id];
-    if (takenIn.has(design.id) || gone.has(design.id)) continue;
+    if (takenIn.has(design.id) || gone.has(design.id) || held.has(design.id)) continue;
     if (record && record.revision === design.revision && agreedName(record, design.name) === design.name) continue;
     const text = await host.textFor(design.id).catch(() => null);
     if (text == null) continue;
@@ -478,7 +521,12 @@ export async function runCloudSync<T>(
           continue;
         }
         const theirs = await host.read(now.text).catch(() => null);
-        if (theirs && theirs.id !== design.id) {
+        if (!theirs) {
+          // Something this device can't read is there. It stays as it is until it can be read.
+          report.skipped.push(name);
+          break;
+        }
+        if (theirs.id !== design.id) {
           // Another design already has this name. Use the next free one.
           name = uniqueCloudFileName(design.name, taken);
           taken.add(name.toLowerCase());
@@ -486,10 +534,11 @@ export async function runCloudSync<T>(
           continue;
         }
         const seen = record?.revision;
-        if (theirs && theirs.revision !== seen && theirs.revision !== design.revision) {
+        if (theirs.revision !== seen && theirs.revision !== design.revision) {
           // The other device changed it meanwhile. Keep theirs as a copy before writing ours.
-          const copyId = await host.apply(theirs, "copy");
-          if (copyId) report.keptBoth.push(design.name);
+          const copyId = await apply(theirs, "copy");
+          if (!copyId) break;
+          report.keptBoth.push(design.name);
         }
         ifModified = now.modified;
       }

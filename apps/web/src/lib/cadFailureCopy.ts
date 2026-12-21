@@ -2,7 +2,7 @@ export type CadFailureKind = "group" | "fillet" | "chamfer" | "sweep" | "hole" |
 
 const GROUP_MESH = "Group used a mesh instead of exact CAD. Fillet may not work on this body. Overlap the parts more, or try a simpler shape.";
 const GROUP_FAIL = "Could not join these parts. Make sure they overlap, then try Group again.";
-const HOLE_FAIL = "That hole did not cut through. Check that it overlaps the solid, then Group again.";
+const HOLE_FAIL = "Could not cut that hole. Check that it overlaps the solid, then try Group again.";
 const FILLET_FAIL = "That radius is too big for this edge. Try a smaller fillet, or select fewer edges.";
 const CHAMFER_FAIL = "That size is too big for this edge. Try a smaller chamfer, or select fewer edges.";
 const SWEEP_FAIL = "Sweep could not follow that path. Keep the outline closed and the path from crossing itself.";
@@ -56,7 +56,7 @@ export function cadFailureCopy(raw: string | null | undefined, kind: CadFailureK
   if (/mesh group|faceted|exact cad boolean unavailable/i.test(text)) {
     return GROUP_MESH;
   }
-  if (/cut with this hole|could not cut this selection|did not cut through/i.test(text)) {
+  if (/cut with this hole|could not cut this selection|did not cut through|could not cut that hole/i.test(text)) {
     return HOLE_FAIL;
   }
   if (looksBeginnerReady(text)) return text;

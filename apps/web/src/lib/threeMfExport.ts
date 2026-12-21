@@ -1,6 +1,6 @@
 import { zipSync, strToU8 } from "fflate";
 import { inferCsgOp } from "@/lib/csgTree";
-import { restoreGroupedChildren } from "@/lib/editorBoolean";
+import { groupMeshChildren, placeGroupChildMesh } from "@/lib/editorShapeMesh";
 import { printMeshForShape } from "@/lib/texture/texturedShape";
 import { rewrite3mf } from "@/lib/threeMfPackage";
 import { lookup3mfPackage } from "@/lib/threeMfSource";
@@ -173,11 +173,16 @@ function isTie(shape: WorkplaneShape) {
 function objectsForShape(shape: WorkplaneShape): ThreeMfObjectData[] {
   const meshOf = (part: WorkplaneShape) => ({ ...printMeshForShape(part), color: part.hole ? undefined : part.color });
   if (!isTie(shape)) return [{ name: shape.name, parts: [meshOf(shape)] }];
-  const children = restoreGroupedChildren(shape).filter((child) => !child.hidden && !child.suppressed && !child.csg?.suppressed);
   // A hole in a Tie cuts nothing, so it is never printed as a part of its own.
-  if (children.some(isTie)) return children.filter((child) => !child.hole).flatMap(objectsForShape);
-  const solids = children.filter((child) => !child.hole);
-  return solids.length > 0 ? [{ name: shape.name, parts: solids.map(meshOf) }] : [];
+  const solids = shape.hidden ? [] : groupMeshChildren(shape).filter((child) => !child.hole);
+  // Each part's own mesh is put where the Tie stands, as on screen and in an STL. Rebuilding the
+  // part at its new size instead kept its wall and rounding at the old one.
+  const placed = (object: ThreeMfObjectData) => ({
+    ...object,
+    parts: object.parts.map((part) => ({ ...part, ...placeGroupChildMesh(part, shape) })),
+  });
+  if (solids.some(isTie)) return solids.flatMap(objectsForShape).map(placed);
+  return solids.length > 0 ? [placed({ name: shape.name, parts: solids.map(meshOf) })] : [];
 }
 
 function sourceCarrier(shape: WorkplaneShape): WorkplaneShape | null {

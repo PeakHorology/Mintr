@@ -419,6 +419,13 @@ export type SketchProfile = {
 };
 
 /** Where an edge is, by geometry, so it can be found again after the part changes. */
+export type EdgeQuery = {
+  rule: "outsideVertical" | "top" | "bottom" | "topBore" | "bottomBore" | "parallelX" | "parallelY" | "parallelZ" | "length" | "largestUp";
+  count: number;
+  near?: [number,number];
+  lengthMm?: number;
+};
+
 export type EdgeFingerprint = {
   mid: [number, number, number];
   length: number;
@@ -471,7 +478,7 @@ export type PartFeature =
       filletProfile?: "round" | "cove";
       edges:
         | { rule: "allSharp"; sharpAngle: number }
-        | { rule: "picked"; sharpAngle: number; fingerprints: EdgeFingerprint[] };
+        | { rule: "picked"; sharpAngle: number; fingerprints: EdgeFingerprint[]; query?: EdgeQuery };
       frame?: PartFeatureFrame;
       quality?: "draft" | "standard" | "fine" | "ultra";
       suppressed?: boolean;
@@ -511,6 +518,7 @@ export type PartFeature =
     };
 
 export type EdgeTreatmentFeature = {
+  query?: EdgeQuery;
   kind: "fillet" | "chamfer";
   amount: number;
   edgeCount: number;
@@ -656,6 +664,8 @@ export type CsgBodyMeta = {
 
 /** A named value on a part. `expression` may use other values: `wall * 2`. */
 export type ShapeValue = {
+  /** Link this top-level input to other opted-in inputs of the same name. */
+  shared?: boolean;
   name: string;
   expression: string;
   /** Optional range and note, so a shared design can be changed with sliders. */
@@ -751,6 +761,8 @@ export type WorkplaneShape = {
     // local frame as `positions`. Set for STEP imports, sketch OCCT bakes, and
     // CSG boolean bakes so the exporter can re-emit analytic geometry.
     brepStep?: string;
+    /** Set when the stored corners ("mesh") or exact body ("exact") could not be found on opening. */
+    lost?: "mesh" | "exact";
   };
   imagePlate?: {
     dataUrl: string;

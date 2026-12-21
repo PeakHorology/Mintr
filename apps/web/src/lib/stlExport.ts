@@ -1,4 +1,7 @@
-import type { MeshData, Vec3 } from "@/lib/editorShapeMesh";
+import { meshForShape, type MeshData, type Vec3 } from "@/lib/editorShapeMesh";
+import { shapeUsesImportedMesh } from "@/lib/gridfinity";
+import { printMeshForShape } from "@/lib/texture/texturedShape";
+import type { WorkplaneShape } from "@/types/sketchforge";
 
 export const STL_HEADER = "PeakCAD binary STL";
 
@@ -31,6 +34,43 @@ export function stlZUp(p: readonly number[]): Vec3 {
 export function toStl(meshes: readonly MeshData[]): Uint8Array {
   let triangleCount = 0;
   for (const mesh of meshes) triangleCount += mesh.faces.length;
+  return writeStl(triangleCount, meshes);
+}
+
+const PIECE_TRIANGLES = 10_000;
+
+/** An imported triangle soup a piece at a time, each piece placed exactly as the whole would be. */
+function* importedPieces(shape: WorkplaneShape, mesh: NonNullable<WorkplaneShape["importedMesh"]>): Generator<MeshData> {
+  const step = PIECE_TRIANGLES * 9;
+  const end = Math.floor(mesh.positions.length / 9) * 9;
+  for (let start = 0; start < end; start += step) {
+    const positions = mesh.positions.slice(start, Math.min(end, start + step));
+    yield meshForShape({ ...shape, importedMesh: { ...mesh, positions, normals: undefined, triangleCount: positions.length / 9 } });
+  }
+}
+
+/**
+ * The STL for whole shapes. A big scan goes straight into the file a piece at a time: laying it all
+ * out first took hundreds of MB for a million triangles, more than a tablet may have free.
+ */
+export function toStlForShapes(shapes: readonly WorkplaneShape[]): Uint8Array {
+  let triangleCount = 0;
+  const sources = shapes.map((shape) => {
+    const mesh = shape.importedMesh;
+    if (shapeUsesImportedMesh(shape) && mesh && !mesh.indices?.length && !shape.surfaceTexture && mesh.positions.length > PIECE_TRIANGLES * 9) {
+      triangleCount += Math.floor(mesh.positions.length / 9);
+      return () => importedPieces(shape, mesh);
+    }
+    const whole = [printMeshForShape(shape)];
+    triangleCount += whole[0].faces.length;
+    return () => whole;
+  });
+  return writeStl(triangleCount, (function* () {
+    for (const source of sources) yield* source();
+  })());
+}
+
+function writeStl(triangleCount: number, meshes: Iterable<MeshData>): Uint8Array {
   const bytes = new Uint8Array(84 + triangleCount * 50);
   const view = new DataView(bytes.buffer);
   for (let i = 0; i < 80; i += 1) {

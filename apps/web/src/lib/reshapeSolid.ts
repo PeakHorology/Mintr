@@ -9,9 +9,11 @@
  */
 import type { LoftLoop, LoftPoint, LoftStep, WorkplaneShape } from "@/types/sketchforge";
 import { coneUnitBaseScale, coneUnitTopScale, shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
+import { flatSideCount } from "@/lib/shapeBounds";
 import {
   type FullReshape,
   type ReshapeBox,
+  fullReshape,
   reshapeFor,
   reshapeIsExact,
   reshapeNarrows,
@@ -49,6 +51,21 @@ function corners(points: LoftPoint[]): Outline {
   return { edges: points.map((point, index) => ({ points: [point, points[(index + 1) % points.length]], smooth: false })), closedSmooth: false };
 }
 
+/** A cylinder's or cone's outline: round, or straight sides when it was given a few. */
+function barrelOutline(shape: WorkplaneShape, rx: number, rz: number): Outline {
+  const sides = flatSideCount(shape);
+  return sides ? regularOutline(sides, rx, rz) : ellipse(rx, rz);
+}
+
+function regularOutline(sides: number, rx: number, rz: number): Outline {
+  const points: LoftPoint[] = [];
+  for (let index = 0; index < sides; index += 1) {
+    const angle = (index / sides) * Math.PI * 2;
+    points.push([Math.sin(angle) * rx, Math.cos(angle) * rz]);
+  }
+  return corners(points);
+}
+
 /** Thickness of a tube's wall as its mesh draws it. */
 function tubeInner(width: number, depth: number, thickness: number) {
   const outerX = width / 2;
@@ -66,17 +83,10 @@ function plainOutlines(shape: WorkplaneShape, t: number): { outer: Outline | Lof
   switch (shape.kind) {
     case "box":
       return { outer: corners([[-width / 2, -depth / 2], [width / 2, -depth / 2], [width / 2, depth / 2], [-width / 2, depth / 2]]) };
-    case "polygon": {
-      const sides = Math.max(3, Math.round(shape.sides ?? 6));
-      const points: LoftPoint[] = [];
-      for (let index = 0; index < sides; index += 1) {
-        const angle = (index / sides) * Math.PI * 2;
-        points.push([Math.sin(angle) * (width / 2), Math.cos(angle) * (depth / 2)]);
-      }
-      return { outer: corners(points) };
-    }
+    case "polygon":
+      return { outer: regularOutline(Math.max(3, Math.round(shape.sides ?? 6)), width / 2, depth / 2) };
     case "cylinder":
-      return { outer: ellipse(width / 2, depth / 2) };
+      return { outer: barrelOutline(shape, width / 2, depth / 2) };
     case "tube":
     case "ring": {
       const inner = tubeInner(width, depth, shape.bevel ?? 4);
@@ -85,7 +95,7 @@ function plainOutlines(shape: WorkplaneShape, t: number): { outer: Outline | Lof
     case "cone": {
       const scale = coneUnitBaseScale(shape) + (coneUnitTopScale(shape) - coneUnitBaseScale(shape)) * t;
       if (scale * Math.min(width, depth) < 1e-3) return { outer: [0, 0] };
-      return { outer: ellipse((width / 2) * scale, (depth / 2) * scale) };
+      return { outer: barrelOutline(shape, (width / 2) * scale, (depth / 2) * scale) };
     }
     default:
       return null;
@@ -250,6 +260,27 @@ export function reshapeSolidJob(shape: WorkplaneShape): ReshapeSolidJob | null {
   return job;
 }
 
+/** A plain cone with a few flat sides, as outlines the engine joins with flat faces. */
+export function flatSidedConeJob(shape: WorkplaneShape): ReshapeSolidJob | null {
+  if (shape.kind !== "cone" || !flatSideCount(shape)) return null;
+  const box = reshapeBox(shape);
+  const plain = fullReshape();
+  const sections: ReshapeSection[] = [];
+  for (const t of [0, 1]) {
+    const outline = plainOutlines(shape, t)?.outer;
+    if (!outline) return null;
+    const y = -box.height / 2 + t * box.height;
+    if (!("edges" in outline)) {
+      sections.push({ y, point: outline });
+      continue;
+    }
+    const loop = movedLoop(outline, plain, t, box, false);
+    if (!loop) return null;
+    sections.push({ y, loop });
+  }
+  return sections.some((section) => section.loop) ? { sections, smooth: false } : null;
+}
+
 function hashText(text: string) {
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) {
@@ -271,6 +302,8 @@ export function reshapeBuildKey(shape: WorkplaneShape): string | null {
     shape.bevel ?? null,
     shape.kind === "cone" ? [coneUnitBaseScale(shape), coneUnitTopScale(shape)].map((value) => Math.round(value * 1e5) / 1e5) : null,
     spec,
+    // Bodies stored before flat sides were built exactly are round: build those again.
+    ...(flatSideCount(shape) ? ["flat"] : []),
   ]);
   return `reshape-${hashText(text)}-${text.length}`;
 }

@@ -76,6 +76,11 @@ export type SketchForgeMcpEditorSummary = {
 export type SketchForgeMcpCommandName =
   | "get_scene"
   | "list_objects"
+  | "inspect_model"
+  | "preview_model_draft"
+  | "draft_model"
+  | "apply_model_draft"
+  | "discard_model_draft"
   | "select_objects"
   | "delete_objects"
   | "create_shape"

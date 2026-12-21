@@ -18,7 +18,57 @@ function tool(name, description, inputSchema) {
   return { name, description, inputSchema };
 }
 
+const formula = { type: ["string", "null"], description: "Formula in workplane units. Null removes the link or Value." };
+const values = { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "expression"], properties: {
+  name: { type: "string" }, shared: { type:"boolean", description:"Share this number across top-level parts using the same opted-in name." }, expression: formula, min: { type: ["number", "null"] }, max: { type: ["number", "null"] }, note: { type: ["string", "null"] },
+} } };
+const links = { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "key", "expression"], properties: {
+  kind: { type: "string", enum: ["setting", "dimension", "step"] },
+  key: { type: "string", description: "Exact setting label or dimension/step ID from inspect_model." }, expression: formula,
+} } };
+const number = { type: "number" };
+const expectMm = { type: "object", additionalProperties: false, description: "Optional world-space finished bounds in mm. Reject differences beyond tolerance (default 0.05 mm).",
+  properties: { width: number, depth: number, height: number, centerX: number, centerZ: number, bottom: number, tolerance: number } };
+const trials = { type: "array", maxItems: 8, description: "Try named alternate sets of existing Values without applying them.", items: {
+  type: "object", additionalProperties: false, required: ["name","values"], properties: { name: { type: "string" }, expectMm,
+    values: { type: "array", items: { type: "object", additionalProperties: false, required:["name","expression"], properties: { name:{type:"string"}, expression:{type:"string"} } } } }
+} };
+const ramp = { side: {type:"string",enum:["right","left","front","back"]}, end: number, curve: number };
+const reshape = {type:"object",additionalProperties:false,description:"New plain parts. Sizes and ends are percentages, turn and lean are degrees.",
+  properties: { top:number, bottom:number, turn:number, leanX:number, leanZ:number,
+    slope:{type:"object",additionalProperties:false,required:["side","end"],properties:ramp},
+    narrow:{type:"object",additionalProperties:false,required:["side","end"],properties:{...ramp,start:number}} } };
+const query = {type:"object", additionalProperties:false, required:["rule","count"],
+  description:"Geometric rule in world axes, Y up. Count must match exactly. For one closed inner circular rim, near is [x,z] in fractions from min to max. Use lengthMm for length.",
+  properties:{rule:{type:"string",enum:["outsideVertical","top","bottom","topBore","bottomBore","parallelX","parallelY","parallelZ","length","largestUp"]},
+    count:{type:"integer",minimum:1},near:{type:"array",items:{type:"number",minimum:0,maximum:1},minItems:2,maxItems:2},lengthMm:number}};
+const draftToken = { ...editorTargetSchema, required: ["token"], properties: { ...editorTargetSchema.properties, token: { type: "string" } } };
 const tools = [
+  tool("peakcad_inspect_model", "Start here. List parts, asset IDs and revision. Supply id for editable tree, Values, step and sketch IDs, measure for world bounds and body volume (mm³) and area (mm²) when available. Supply asset for default settings. Length setting values and limits are mm. Expressions use workplane units (unitMm) or explicit mm. Sizes width/length/height, local positions x/z/elevation in mm.", {
+    ...editorTargetSchema, properties: { ...editorTargetSchema.properties, id: { type: "string" }, asset: { type: "string" }, measure: { type: "boolean" } },
+  }),
+  tool("peakcad_draft_model", "Preview editable Mintr Pro 3D bodies without modifying the scene. Pass the inspected revision. New body: name, values, parts, combine (group cuts holes, tie keeps solids). First part is the anchor. Position numbers in mm, rotations in degrees. Use setting links like Width, Length, Height, Offset right. Set expectMm to verify finished size and trials to check alternative Values. Existing body: id and edits targeting root or nested ids. Inspect the returned preview before applying its token. One pending draft per editor.", {
+    ...editorTargetSchema, required: ["revision", "bodies"], properties: { ...editorTargetSchema.properties, revision: { type: "string" },
+      overlaps:{type:"string",enum:["skip","report","reject"],description:"Check proposed solids against each other and visible existing solids. Default skip."},
+      bodies: { type: "array", minItems: 1, maxItems: 16, items: { type: "object", additionalProperties: false, properties: {
+        id: { type: "string" }, name: { type: "string" }, values, expectMm, trials,
+        singlePiece:{type:"boolean",description:"Require one connected solid."},
+        throughMm:{type:"array",maxItems:32,items:{type:"array",minItems:2,maxItems:2,items:{type:"number"}},description:"Require clear vertical paths through this part at world [x,z] locations in mm."},
+        combine: { type: "string", enum: ["group", "tie"] },
+        edits: { type: "array", items: { type: "object", additionalProperties: false, properties: { id: { type: "string" }, path: { type: "array", description: "Instead of id use exact child names from the root, or [] for the root.", items:{type:"string"} }, values, links } } },
+        parts: { type: "array", maxItems: 64, items: { type: "object", additionalProperties: false, required: ["asset", "name"], properties: {
+          asset: { type: "string" }, reshape, name: { type: "string" }, color: { type: "string" }, hole: { type: "boolean" },
+          x: { type: "number" }, z: { type: "number" }, elevation: { type: "number" }, rotation: { type: "number" },
+          rotationX: { type: "number" }, rotationZ: { type: "number" }, text: { type: "string" }, links,
+        } } },
+      } } },
+    },
+  }),
+  tool("peakcad_preview_model_draft","Inspect proposed bodies as a PNG without applying. Repeat with other angles.", {
+    ...draftToken,properties:{...draftToken.properties,face:{type:"string",enum:["angled","top","bottom","front","back","left","right"]}}
+  }),
+  tool("peakcad_apply_model_draft", "Apply a reviewed draft once as one undo step if the scene is unchanged.", draftToken),
+  tool("peakcad_discard_model_draft", "Discard a draft without changing the design.", draftToken),
   tool("peakcad_list_editors", "List Mintr projects that are open, including editorNumber and projectName.", { type: "object", properties: {} }),
   tool("peakcad_read_scene", "Read the current project, selection, units, and object dimensions.", {
     ...editorTargetSchema,
@@ -243,18 +293,19 @@ const tools = [
     ...editorTargetSchema,
     properties: { ...editorTargetSchema.properties, id: { type: "string" } },
   }),
-  tool("peakcad_list_edges", "List CAD edge ids so a fillet or chamfer can target them.", {
+  tool("peakcad_list_edges", "Find the largest upward face and list CAD edges. With query, matched returns exact IDs or null if ambiguous.", {
     ...editorTargetSchema,
     required: ["id"],
-    properties: { ...editorTargetSchema.properties, id: { type: "string" }, sharpAngle: { type: "number" } },
+    properties: { ...editorTargetSchema.properties, query, id: { type: "string" }, sharpAngle: { type: "number" } },
   }),
-  tool("peakcad_apply_edge_treatment", "Chamfer or fillet edge ids from peakcad_list_edges. filletProfile \"cove\" is a concave fillet: it scoops a groove into the edge instead of rounding it.", {
+  tool("peakcad_apply_edge_treatment", "Chamfer or fillet using a query or edgeIds verified with peakcad_list_edges. filletProfile \"cove\" is a concave fillet: it scoops a groove into the edge instead of rounding it.", {
     ...editorTargetSchema,
-    required: ["id", "kind", "edgeIds", "amount"],
+    required: ["id", "kind", "amount"],
     properties: {
       ...editorTargetSchema.properties,
       id: { type: "string" },
       kind: { type: "string", enum: ["chamfer", "fillet"] },
+      query,
       edgeIds: { anyOf: [{ type: "array", items: { type: "number" } }, { type: "string", enum: ["all"] }] },
       amount: { type: "number" },
       chamferAngle: { type: "number" },
@@ -334,6 +385,7 @@ const tools = [
 ];
 
 const WRITE_TOOLS = new Set([
+  "draft_model", "apply_model_draft", "discard_model_draft",
   "delete_objects",
   "create_shape",
   "import_mesh",
@@ -464,6 +516,12 @@ async function callTool(name, args) {
       return bridgeGet(currentSession());
     case "read_scene":
       return bridgeCommand("get_scene", args, timeout);
+    case "preview_model_draft":
+    case "inspect_model":
+    case "draft_model":
+    case "apply_model_draft":
+    case "discard_model_draft":
+      return bridgeCommand(action, args, timeout);
     case "list_objects":
       return bridgeCommand("list_objects", args, timeout);
     case "select_objects":

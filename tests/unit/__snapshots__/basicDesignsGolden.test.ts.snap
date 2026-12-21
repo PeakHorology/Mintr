@@ -453,7 +453,7 @@ exports[`designs built on the browser engine > the Tinkercad design tinkercad-al
     "volume": 2938.9,
   },
   {
-    "area": 4088.2,
+    "area": 3617.4,
     "max": [
       19,
       40,
@@ -490,10 +490,10 @@ exports[`designs built on the browser engine > the Tinkercad design tinkercad-al
 exports[`designs built on the browser engine > the Tinkercad design tinkercad-basket-8-quadrant 1`] = `
 [
   {
-    "area": 22472.7,
+    "area": 14481.5,
     "max": [
       43,
-      10,
+      8.75,
       34,
     ],
     "min": [
@@ -503,7 +503,7 @@ exports[`designs built on the browser engine > the Tinkercad design tinkercad-ba
     ],
     "name": "Group",
     "quality": "faceted",
-    "volume": 11355,
+    "volume": 8676.6,
   },
 ]
 `;
@@ -532,7 +532,7 @@ exports[`designs built on the browser engine > the Tinkercad design tinkercad-ba
 exports[`designs built on the browser engine > the Tinkercad design tinkercad-working-plate 1`] = `
 [
   {
-    "area": 77217.5,
+    "area": 80120.9,
     "max": [
       57,
       8,
@@ -545,7 +545,7 @@ exports[`designs built on the browser engine > the Tinkercad design tinkercad-wo
     ],
     "name": "Group",
     "quality": "faceted",
-    "volume": 218590.5,
+    "volume": 206426.3,
   },
 ]
 `;

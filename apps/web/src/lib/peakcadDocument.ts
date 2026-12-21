@@ -3,6 +3,7 @@ import { normalizeSnapGrid, normalizeWorkspaceSettings } from "@/lib/workplaneSe
 import { historyDesignKind, type EditorHistoryEntry, type EditorHistoryMeshBlob, type EditorHistoryMeshVault } from "@/lib/editorHistory";
 import { isGuideAuthorColor, type MintrGuide } from "@/lib/mintrGuide";
 import { designFontsFor, normalizeDesignFonts, type DesignFont } from "@/lib/customFontStore";
+import { is3mfPackage, lookup3mfPackage, remember3mfPackage, source3mfKeysIn, type ThreeMfSourcePackage } from "@/lib/threeMfSource";
 import { LASER_SETTING_KEYS } from "@/lib/laserMachine";
 import type { GridSize, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/sketchforge";
 
@@ -47,6 +48,8 @@ export type PeakcadDocument = {
   guide?: MintrGuide;
   /** The added fonts its text uses, so it looks the same on a computer without them. Mintr's own fonts are not written. */
   fonts?: DesignFont[];
+  /** Original 3MF files only undo steps still use. A part in the design carries its own. */
+  sources3mf?: ThreeMfSourcePackage[];
 };
 
 const ACCENTS = new Set<PeakcadAccent>(["cyan", "green", "gold", "red"]);
@@ -62,6 +65,7 @@ function jsonSafeMeshBlob(blob: EditorHistoryMeshBlob): EditorHistoryMeshBlob {
     ...(rest.indices ? { indices: Array.from(rest.indices) } : {}),
     ...(rest.normals ? { normals: Array.from(rest.normals) } : {}),
     ...(typeof rest.brepStep === "string" ? { brepStep: rest.brepStep } : {}),
+    ...(rest.lost ? { lost: rest.lost } : {}),
   };
 }
 
@@ -94,6 +98,31 @@ function sameMeshBlob(left: EditorHistoryMeshBlob, right: EditorHistoryMeshBlob)
     && left.brepStep === right.brepStep;
 }
 
+/** `sameAs` prefix for a history mesh that is the mesh of a part in the design itself. */
+const LIVE_MESH_PREFIX = "live/";
+
+/** Meshes of the design's own parts, keyed by the same paths the history vault uses. */
+function liveMeshBlobs(shapes: WorkplaneShape[]) {
+  const found: Array<{ blob: EditorHistoryMeshBlob; at: string }> = [];
+  const walk = (shape: WorkplaneShape, path: string) => {
+    const mesh = shape.importedMesh;
+    if (mesh && mesh.positions.length >= 9) {
+      found.push({
+        at: `${LIVE_MESH_PREFIX}${path}`,
+        blob: {
+          positions: mesh.positions,
+          ...(mesh.indices ? { indices: mesh.indices } : {}),
+          ...(mesh.normals ? { normals: mesh.normals } : {}),
+          ...(mesh.brepStep ? { brepStep: mesh.brepStep } : {}),
+        },
+      });
+    }
+    shape.groupedShapes?.forEach((child, index) => walk(child, `${path}/${child.id || index}`));
+  };
+  shapes.forEach((shape) => walk(shape, shape.id));
+  return found;
+}
+
 /**
  * Undo entries shallow-copy shapes, so an imported mesh that never changed is
  * one array referenced by every entry. Writing it per entry made a 20-step
@@ -103,9 +132,31 @@ function sameMeshBlob(left: EditorHistoryMeshBlob, right: EditorHistoryMeshBlob)
  * Repeats are found by their numbers too, not only by being the same array:
  * a design reopened from storage holds a separate copy of the mesh in each step.
  */
-function dedupeHistoryMeshVaults(history: EditorHistoryEntry[]): EditorHistoryEntry[] {
+function dedupeHistoryMeshVaults(rawHistory: EditorHistoryEntry[], liveShapes: WorkplaneShape[] = []): EditorHistoryEntry[] {
+  // A history that was deduped before (a saved design built again) has pointers made for its
+  // old step numbers. Follow them back to the meshes first, then point afresh.
+  const history = rawHistory.some(historyHasMeshPointers) ? resolveHistoryMeshVaults(rawHistory, liveShapes) : rawHistory;
   const firstSeen = new Map<ArrayLike<number>, string>();
   const byContent = new Map<string, Array<{ blob: EditorHistoryMeshBlob; at: string }>>();
+  const liveByAt = new Map<string, EditorHistoryMeshBlob>();
+  // The design's own parts are written in full anyway. A history step holding the same mesh
+  // points at the part instead of writing it a second time, which halved a big scan's file.
+  const lives = liveMeshBlobs(liveShapes);
+  for (const live of lives) {
+    liveByAt.set(live.at, live.blob);
+    if (!firstSeen.has(live.blob.positions)) firstSeen.set(live.blob.positions, live.at);
+  }
+  // Hashing every corner is slow on a big scan, so the parts are hashed only once a history
+  // mesh is not found by being the same array (a reopened design).
+  let livesHashed = false;
+  const hashLives = () => {
+    if (livesHashed) return;
+    livesHashed = true;
+    for (const live of lives) {
+      const key = meshArrayHash(live.blob.positions);
+      byContent.set(key, [...(byContent.get(key) ?? []), live]);
+    }
+  };
   return history.map((entry, entryIndex) => {
     if (!entry.meshVault) return entry;
     let changed = false;
@@ -116,8 +167,14 @@ function dedupeHistoryMeshVaults(history: EditorHistoryEntry[]): EditorHistoryEn
         continue;
       }
       let existing = firstSeen.get(blob.positions);
+      // A part shares its corners with a history step but may differ in its other arrays.
+      if (existing?.startsWith(LIVE_MESH_PREFIX)) {
+        const live = liveByAt.get(existing);
+        if (!live || !sameMeshBlob(live, blob)) existing = undefined;
+      }
       let contentKey: string | null = null;
       if (!existing && blob.positions.length > 0) {
+        hashLives();
         contentKey = meshArrayHash(blob.positions);
         existing = byContent.get(contentKey)?.find((seen) => sameMeshBlob(seen.blob, blob))?.at;
       }
@@ -135,19 +192,38 @@ function dedupeHistoryMeshVaults(history: EditorHistoryEntry[]): EditorHistoryEn
   });
 }
 
+function historyHasMeshPointers(entry: EditorHistoryEntry) {
+  return Boolean(entry.meshVault && Object.values(entry.meshVault).some((blob) => typeof blob.sameAs === "string"));
+}
+
+/**
+ * The same document with every history mesh pointer swapped for the mesh it names. Steps can
+ * then be trimmed or compacted safely: a pointer such as "5/0" names a step by its number, so
+ * dropping the oldest steps used to leave it naming a different step, or none.
+ */
+function withResolvedHistoryMeshes(document: PeakcadDocument): PeakcadDocument {
+  if (!document.history?.some(historyHasMeshPointers)) return document;
+  return { ...document, history: resolveHistoryMeshVaults(document.history, document.shapes) };
+}
+
 /** Inverse of dedupeHistoryMeshVaults: point every `sameAs` blob at the blob it names. */
-function resolveHistoryMeshVaults(history: EditorHistoryEntry[]): EditorHistoryEntry[] {
+function resolveHistoryMeshVaults(history: EditorHistoryEntry[], liveShapes: WorkplaneShape[] = []): EditorHistoryEntry[] {
   const resolved = history.map((entry) => (entry.meshVault ? { ...entry, meshVault: { ...entry.meshVault } } : entry));
+  const live = new Map(liveMeshBlobs(liveShapes).map((item) => [item.at, item.blob]));
   for (const entry of resolved) {
     if (!entry.meshVault) continue;
     for (const [path, blob] of Object.entries(entry.meshVault)) {
       if (typeof blob.sameAs !== "string") continue;
+      if (blob.sameAs.startsWith(LIVE_MESH_PREFIX)) {
+        entry.meshVault[path] = live.get(blob.sameAs) ?? { positions: [], lost: "mesh" };
+        continue;
+      }
       const slash = blob.sameAs.indexOf("/");
       const sourceIndex = Number(blob.sameAs.slice(0, slash));
       const sourcePath = blob.sameAs.slice(slash + 1);
       const source = Number.isInteger(sourceIndex) ? resolved[sourceIndex]?.meshVault?.[sourcePath] : undefined;
-      // A dangling pointer leaves the entry with an empty mesh, as an old build would.
-      entry.meshVault[path] = source && typeof source.sameAs !== "string" ? source : { positions: [] };
+      // A dangling pointer leaves the entry with an empty mesh, marked so undo can say so.
+      entry.meshVault[path] = source && typeof source.sameAs !== "string" ? source : { positions: [], lost: "mesh" };
     }
   }
   return resolved;
@@ -254,6 +330,10 @@ export function buildPeakcadDocument(input: {
   const fonts = input.fonts?.length
     ? designFontsFor([...input.shapes, ...(input.history ?? []).flatMap((entry) => entry.shapes)], input.fonts)
     : [];
+  const liveSources = source3mfKeysIn(input.shapes);
+  const sources3mf = [...source3mfKeysIn((input.history ?? []).flatMap((entry) => entry.shapes))]
+    .filter((key) => !liveSources.has(key))
+    .flatMap((key) => lookup3mfPackage(key) ?? []);
   return {
     format: PEAKCAD_FORMAT,
     version: PEAKCAD_DOCUMENT_VERSION,
@@ -266,10 +346,11 @@ export function buildPeakcadDocument(input: {
       snapGrid: normalizeSnapGrid(input.project.snapGrid),
     },
     shapes,
-    history: input.history ? dedupeHistoryMeshVaults(input.history).map(jsonSafeHistoryEntry) : undefined,
+    history: input.history ? dedupeHistoryMeshVaults(input.history, input.shapes).map(jsonSafeHistoryEntry) : undefined,
     historyIndex: input.historyIndex,
     guide: input.guide,
     ...(fonts.length ? { fonts } : {}),
+    ...(sources3mf.length ? { sources3mf } : {}),
   };
 }
 
@@ -354,7 +435,9 @@ function dropFarthestHistory(document: PeakcadDocument, count: number): PeakcadD
   return { ...document, history: history.slice(0, history.length - drop), historyIndex: 0 };
 }
 
-function* peakcadSaveAttempts(document: PeakcadDocument): Generator<PeakcadDocument> {
+/** Each smaller version of the document a save tries in turn until one fits. Exported for tests. */
+export function* peakcadSaveAttempts(original: PeakcadDocument): Generator<PeakcadDocument> {
+  const document = withResolvedHistoryMeshes(original);
   yield document;
   const compacted = compactHistoryMeshes(document);
   yield compacted;
@@ -392,7 +475,8 @@ export function serializePeakcadDocument(document: PeakcadDocument) {
 /** A guide is useless without its history, so this does not drop steps to fit. */
 export function serializeMintrGuide(document: PeakcadDocument) {
   let lastError: unknown = new Error("This guide is too large to save. Shorten the model and try again.");
-  for (const attempt of [document, compactHistoryMeshes(document)]) {
+  const resolved = withResolvedHistoryMeshes(document);
+  for (const attempt of [resolved, compactHistoryMeshes(resolved)]) {
     try {
       const text = encodePeakcadJson(buildPeakcadDocument(attempt));
       if (peakcadByteLength(text) <= PEAKCAD_MAX_BYTES) return text;
@@ -531,10 +615,11 @@ export function parsePeakcadDocument(raw: string): PeakcadDocument {
   }
   const accent = ACCENTS.has(project.accent as PeakcadAccent) ? (project.accent as PeakcadAccent) : "cyan";
   const now = Date.now();
+  if (Array.isArray(record.sources3mf)) record.sources3mf.filter(is3mfPackage).forEach(remember3mfPackage);
   const shapes = (record.shapes as WorkplaneShape[]).map((shape) => hydrateClipboardShape(shape));
   const fonts = normalizeDesignFonts(record.fonts);
   const history = Array.isArray(record.history)
-    ? resolveHistoryMeshVaults((record.history as EditorHistoryEntry[]).map((entry) => hydrateHistoryEntry(entry)))
+    ? resolveHistoryMeshVaults((record.history as EditorHistoryEntry[]).map((entry) => hydrateHistoryEntry(entry)), shapes)
     : undefined;
   return {
     format: PEAKCAD_FORMAT,

@@ -9,6 +9,8 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const READ_ACTIONS = new Set([
   "get_scene",
   "list_objects",
+  "inspect_model",
+  "preview_model_draft",
   "list_edges",
   "inspect_errors",
   "capture_image",

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { gearPatchForFootprint } from "@/lib/gearProfile";
 import type { ShapeInspectorUpdateOptions } from "@/components/workplane/ShapeInspector";
-import { shapeYawDegrees } from "@/lib/shapeBounds";
+import { footprintYawDegrees } from "@/lib/shapeBounds";
 import { drawnAssemblyHalfExtents } from "@/lib/editorGroup";
 import { hasUsableCsgResultMesh, viewportGroupChildren } from "@/lib/csgTree";
 import {
@@ -65,7 +65,7 @@ export function selectionFrameForShapes(shapes: WorkplaneShape[], selectedIds: s
   const quaternion = singleShape
     ? new THREE.Quaternion().setFromEuler(new THREE.Euler(
       THREE.MathUtils.degToRad(singleShape.rotationX ?? 0),
-      THREE.MathUtils.degToRad(shapeYawDegrees(singleShape)),
+      THREE.MathUtils.degToRad(footprintYawDegrees(singleShape)),
       THREE.MathUtils.degToRad(singleShape.rotationZ ?? 0),
       "XYZ",
     ))

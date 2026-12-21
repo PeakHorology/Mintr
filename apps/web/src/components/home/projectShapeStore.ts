@@ -62,7 +62,7 @@ export async function loadProjectShapes(projectId: string): Promise<ProjectShape
   };
 }
 
-export function saveProjectShapes(projectId: string, entry: ProjectShapeCacheEntry, options?: { fullHistory?: boolean }) {
+export function saveProjectShapes(projectId: string, entry: ProjectShapeCacheEntry, options?: { fullHistory?: boolean; replace?: boolean }) {
   return saveStoredProject(projectId, entry, options);
 }
 

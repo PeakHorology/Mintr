@@ -2,6 +2,7 @@ import type { WorkplaneShape } from "@/types/sketchforge";
 import { inferCsgOp, isEvaluatedCsgBody } from "@/lib/csgTree";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import { aabbsOverlap, shapeYawDegrees, worldAabb, type Aabb } from "@/lib/shapeBounds";
+import { reachAabb } from "@/lib/shapeReach";
 import { loadBrepWithOcct, type Brep, type BrepSolid } from "@/lib/brepKernel";
 import {
   importFacetedSolidFromMesh,
@@ -539,7 +540,8 @@ async function buildCsgBodySolid(
       ? buildFacetedSolid(brep, shape)
       : { skip: op === "hull" ? "Shrink wrap exports as a mesh" : "Smooth exports as a mesh" };
   }
-  const children = (shape.groupedShapes ?? []).filter((child) => !child.suppressed && !child.csg?.suppressed);
+  // A Tie fuses nothing, so its hidden parts are left out; a cut keeps the parts that shaped it.
+  const children = (shape.groupedShapes ?? []).filter((child) => !child.suppressed && !child.csg?.suppressed && !(op === "assemble" && child.hidden));
   if (children.length === 0) {
     return allowFaceted ? buildFacetedSolid(brep, shape) : { skip: "CSG body has no children" };
   }
@@ -707,7 +709,7 @@ export async function exportShapesToStepLocal(shapes: WorkplaneShape[]): Promise
       degraded.push(describe(shape, `hole could not be built (${built.skip}) — parts export without this cut`));
       continue;
     }
-    holes.push({ box: worldAabb(shape), solid: built.solid, quality: built.quality });
+    holes.push({ box: reachAabb(shape), solid: built.solid, quality: built.quality });
   }
 
   const parts: { shape: BrepSolid; name: string; color: string; quality: StepExportQuality }[] = [];
@@ -732,7 +734,7 @@ export async function exportShapesToStepLocal(shapes: WorkplaneShape[]): Promise
             z: shape.z + child.z,
             elevation: (shape.elevation ?? 0) + (child.elevation ?? 0),
           };
-          const solidBox = worldAabb(childWorld);
+          const solidBox = reachAabb(childWorld);
           const overlapping = holes.filter((hole) => aabbsOverlap(solidBox, hole.box));
           if (overlapping.length > 0) {
             const cut = cutAllUnified(brep, solid, overlapping.map((hole) => hole.solid));
@@ -767,7 +769,7 @@ export async function exportShapesToStepLocal(shapes: WorkplaneShape[]): Promise
     let quality = built.quality;
     // Evaluated CSG bodies already include hole cuts in their mesh/B-Rep — don't re-cut.
     if (!isEvaluatedCsgBody(shape) && holes.length > 0) {
-      const solidBox = worldAabb(shape);
+      const solidBox = reachAabb(shape);
       const overlapping = holes.filter((hole) => aabbsOverlap(solidBox, hole.box));
       if (overlapping.length > 0) {
         const cut = cutAllUnified(brep, solid, overlapping.map((hole) => hole.solid));

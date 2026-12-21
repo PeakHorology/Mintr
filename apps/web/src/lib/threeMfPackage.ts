@@ -6,6 +6,7 @@ import { importTriangleSoup } from "@/lib/stlImport";
 import { meshPlaceholder, remember3mfPackage, type ThreeMfMeshObject, type ThreeMfSourcePackage } from "@/lib/threeMfSource";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
+/** Millimetres per unit for each 3MF model unit (3MF Core Specification, `unit` attribute). */
 const UNIT_SCALE: Record<string, number> = {
   micron: 0.001,
   millimeter: 1,
@@ -14,6 +15,9 @@ const UNIT_SCALE: Record<string, number> = {
   foot: 304.8,
   meter: 1000,
 };
+
+/** Deeper than any real assembly; stops a file whose parts contain each other. */
+const MAX_COMPONENT_DEPTH = 32;
 
 const MAX_SIDECAR_BYTES = 8 * 1024 * 1024;
 
@@ -46,7 +50,9 @@ function base64ToBytes(value: string): Uint8Array {
 }
 
 function attr(source: string, name: string) {
-  return new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`, "i").exec(source)?.[1];
+  // XML allows either kind of quote round a value.
+  const found = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(source);
+  return found?.[1] ?? found?.[2];
 }
 
 function zUpToYUp(x: number, y: number, z: number): [number, number, number] {
@@ -76,17 +82,16 @@ function matrixFrom3mf(transform: string | undefined) {
   return matrix;
 }
 
-function readUnitScale(modelXml: string) {
+/** Millimetres per unit of a 3MF model, 1 (the spec's own default) when it doesn't say. */
+export function readUnitScale(modelXml: string) {
   const header = modelXml.slice(0, 8192);
-  const unit = /<model[^>]*\bunit\s*=\s*"([^"]+)"/i.exec(header)?.[1]?.toLowerCase();
+  const unit = attr(/<model\b([^>]*)/i.exec(header)?.[1] ?? "", "unit")?.trim().toLowerCase();
   return (unit ? UNIT_SCALE[unit] : undefined) ?? 1;
 }
 
 function triangleExtra(attributes: string) {
   return attributes
-    .replace(/\bv1\s*=\s*"[^"]*"/gi, "")
-    .replace(/\bv2\s*=\s*"[^"]*"/gi, "")
-    .replace(/\bv3\s*=\s*"[^"]*"/gi, "")
+    .replace(/\bv[123]\s*=\s*(?:"[^"]*"|'[^']*')/gi, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -185,17 +190,14 @@ export function capture3mfPackage(buffer: ArrayBuffer): { positions: number[]; s
   const objects = parseObjects(modelXml);
   if (objects.size === 0) return null;
 
-  const order: string[] = [];
-  const placement = new Map<string, THREE.Matrix4>();
-  const visit = (id: string, parent: THREE.Matrix4) => {
+  // Every place a mesh stands on the plate; the same mesh can be there several times.
+  const placements: { id: string; matrix: THREE.Matrix4 }[] = [];
+  const visit = (id: string, parent: THREE.Matrix4, depth = 0) => {
     const object = objects.get(id);
-    if (!object) return;
-    if (object.mesh && !placement.has(id)) {
-      placement.set(id, parent.clone());
-      order.push(id);
-    }
+    if (!object || depth > MAX_COMPONENT_DEPTH) return;
+    if (object.mesh) placements.push({ id, matrix: parent.clone() });
     object.components.forEach((component) => {
-      visit(component.id, new THREE.Matrix4().multiplyMatrices(parent, matrixFrom3mf(component.transform)));
+      visit(component.id, new THREE.Matrix4().multiplyMatrices(parent, matrixFrom3mf(component.transform)), depth + 1);
     });
   };
 
@@ -207,21 +209,21 @@ export function capture3mfPackage(buffer: ArrayBuffer): { positions: number[]; s
     if (!objectId) continue;
     visit(objectId, matrixFrom3mf(attr(itemMatch[1], "transform")));
   }
-  objects.forEach((object) => {
-    if (object.mesh && !placement.has(object.id)) {
-      placement.set(object.id, new THREE.Matrix4());
-      order.push(object.id);
-    }
-  });
-  if (order.length === 0) return null;
+  // A mesh the plate doesn't use isn't printed, so it is left in the file untouched. Only a file
+  // with nothing on its plate shows all it holds.
+  if (placements.length === 0) {
+    objects.forEach((object) => {
+      if (object.mesh) placements.push({ id: object.id, matrix: new THREE.Matrix4() });
+    });
+  }
+  if (placements.length === 0) return null;
 
   const unitScale = readUnitScale(modelXml);
   const bakedParts: number[][] = [];
   const meshObjects: ThreeMfMeshObject[] = [];
-  order.forEach((id) => {
+  placements.forEach(({ id, matrix }) => {
     const object = objects.get(id);
-    const matrix = placement.get(id);
-    if (!object?.mesh || !matrix) return;
+    if (!object?.mesh) return;
     const baked = bakeMesh(object.mesh.positions, matrix, unitScale);
     bakedParts.push(baked);
     const extras = object.mesh.triangleAttrs.some((value) => value.length > 0) ? object.mesh.triangleAttrs : undefined;
@@ -291,6 +293,18 @@ function toObjectLocal(
   return { local, flipWinding: determinant < 0 };
 }
 
+/** Whether a mesh in its own frame, put where `matrix` says, gives these scene points. */
+function standsAt(local: [number, number, number][], scene: [number, number, number][], matrix: number[], unitScale: number) {
+  const place = new THREE.Matrix4().fromArray(matrix.slice());
+  const point = new THREE.Vector3();
+  return local.length === scene.length && local.every(([x, y, z], index) => {
+    point.set(x, y, z).applyMatrix4(place).multiplyScalar(unitScale);
+    const [sx, sy, sz] = zUpToYUp(point.x, point.y, point.z);
+    const [tx, ty, tz] = scene[index];
+    return Math.abs(sx - tx) < 1e-3 && Math.abs(sy - ty) < 1e-3 && Math.abs(sz - tz) < 1e-3;
+  });
+}
+
 function meshXml(
   vertices: [number, number, number][],
   faces: [number, number, number][],
@@ -314,9 +328,9 @@ function meshXml(
 function removeObject(xml: string, objectId: string) {
   const id = objectId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return xml
-    .replace(new RegExp(`\\s*<object\\b[^>]*\\bid\\s*=\\s*"${id}"[^>]*>[\\s\\S]*?</object>`, "i"), "")
-    .replace(new RegExp(`\\s*<item\\b[^>]*\\bobjectid\\s*=\\s*"${id}"[^>]*/>`, "gi"), "")
-    .replace(new RegExp(`\\s*<component\\b[^>]*\\bobjectid\\s*=\\s*"${id}"[^>]*/>`, "gi"), "");
+    .replace(new RegExp(`\\s*<object\\b[^>]*\\bid\\s*=\\s*["']${id}["'][^>]*>[\\s\\S]*?</object>`, "i"), "")
+    .replace(new RegExp(`\\s*<item\\b[^>]*\\bobjectid\\s*=\\s*["']${id}["'][^>]*/>`, "gi"), "")
+    .replace(new RegExp(`\\s*<component\\b[^>]*\\bobjectid\\s*=\\s*["']${id}["'][^>]*/>`, "gi"), "");
 }
 
 function facesForRange(
@@ -346,19 +360,30 @@ export function rewrite3mf(shape: WorkplaneShape): Uint8Array | null {
   const expectedVertices = source.objects.reduce((total, object) => total + object.vertexCount, 0);
   const canSplit = !mesh.indices?.length && scene.length === expectedVertices;
 
+  const repeated = new Set(source.objects.map((object) => object.id)).size < source.objects.length;
+  // One mesh in several places can't take a change to its triangles that isn't the same in each.
+  if (repeated && !canSplit) return null;
+
   let modelXml = source.modelXml;
   if (canSplit) {
+    const written = new Map<string, [number, number, number][]>();
     let offset = 0;
     for (const object of source.objects) {
       const slice = scene.slice(offset, offset + object.vertexCount);
       const faces = facesForRange(edited.faces, offset, object.vertexCount);
       if (!faces || faces.length !== object.triangleCount) return null;
+      offset += object.vertexCount;
+      const shared = written.get(object.id);
+      if (shared) {
+        if (!standsAt(shared, slice, object.matrix, source.unitScale)) return null;
+        continue;
+      }
       const local = toObjectLocal(slice, object.matrix, source.unitScale);
+      written.set(object.id, local.local);
       const extras = object.triangleAttrs && object.triangleAttrs.length === faces.length ? object.triangleAttrs : undefined;
       const placeholder = meshPlaceholder(object.id);
       if (!modelXml.includes(placeholder)) return null;
       modelXml = modelXml.replace(placeholder, meshXml(local.local, faces, extras, local.flipWinding));
-      offset += object.vertexCount;
     }
   } else {
     const first = source.objects[0];

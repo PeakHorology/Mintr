@@ -21,6 +21,7 @@ import {
   groupedChildrenDisplayScale,
   mirroredAxisCount,
   mirrorSign,
+  preservesEdgeTreatmentSize,
   resizedImportedMeshPositions,
   shapeDepth,
   shapeWidth,
@@ -36,9 +37,8 @@ export function sanitizeName(name: string) {
   return name.replace(/[^a-z0-9_-]+/gi, "_") || "shape";
 }
 
-export function transformMesh(mesh: MeshData, shape: WorkplaneShape): MeshData {
-  const centerY = shape.height / 2;
-  const matrix = new THREE.Matrix4().makeRotationFromEuler(
+function poseMatrix(shape: WorkplaneShape) {
+  return new THREE.Matrix4().makeRotationFromEuler(
     new THREE.Euler(
       THREE.MathUtils.degToRad(shape.rotationX ?? 0),
       THREE.MathUtils.degToRad(shapeYawDegrees(shape)),
@@ -46,6 +46,11 @@ export function transformMesh(mesh: MeshData, shape: WorkplaneShape): MeshData {
       "XYZ",
     ),
   );
+}
+
+export function transformMesh(mesh: MeshData, shape: WorkplaneShape): MeshData {
+  const centerY = shape.height / 2;
+  const matrix = poseMatrix(shape);
   const mirrorX = mirrorSign(shape.mirrorX);
   const mirrorY = mirrorSign(shape.mirrorY);
   const mirrorZ = mirrorSign(shape.mirrorZ);
@@ -749,9 +754,42 @@ export function groupMeshChildren(shape: WorkplaneShape): WorkplaneShape[] {
   return solids.length > 0 ? solids : active;
 }
 
+/**
+ * Imported meshes depend only on the shape's own fields, so one shape object always gives the
+ * same mesh. A boolean asked for a big scan's mesh three times (to count, merge and send it), each
+ * a full copy of every corner; it is now built once per shape object. Callers never change it.
+ * The copies are large, so only the last two are kept, and only for a few seconds: long enough
+ * for one boolean or export, without holding hundreds of MB for the rest of the session.
+ */
+const importedMeshDataCache = new Map<WorkplaneShape, MeshData>();
+const CACHED_IMPORTED_MESH_TRIANGLES = 20_000;
+const IMPORTED_MESH_CACHE_SIZE = 2;
+const IMPORTED_MESH_CACHE_MS = 4000;
+let importedMeshCacheTimer: ReturnType<typeof setTimeout> | null = null;
+
+function rememberImportedMeshData(shape: WorkplaneShape, mesh: MeshData) {
+  importedMeshDataCache.delete(shape);
+  importedMeshDataCache.set(shape, mesh);
+  while (importedMeshDataCache.size > IMPORTED_MESH_CACHE_SIZE) {
+    importedMeshDataCache.delete(importedMeshDataCache.keys().next().value as WorkplaneShape);
+  }
+  if (importedMeshCacheTimer !== null) clearTimeout(importedMeshCacheTimer);
+  importedMeshCacheTimer = setTimeout(() => {
+    importedMeshDataCache.clear();
+    importedMeshCacheTimer = null;
+  }, IMPORTED_MESH_CACHE_MS);
+  // Node (tests) must not stay alive for the timer.
+  (importedMeshCacheTimer as { unref?: () => void }).unref?.();
+}
+
 export function meshForShape(shape: WorkplaneShape): MeshData {
   if (shapeUsesImportedMesh(shape)) {
-    return importedMeshForShape(shape);
+    if (shape.importedMesh.triangleCount < CACHED_IMPORTED_MESH_TRIANGLES) return importedMeshForShape(shape);
+    const cached = importedMeshDataCache.get(shape);
+    if (cached) return cached;
+    const mesh = importedMeshForShape(shape);
+    rememberImportedMeshData(shape, mesh);
+    return mesh;
   }
 
   if (shape.groupedShapes?.length) {
@@ -786,6 +824,12 @@ export function meshForShape(shape: WorkplaneShape): MeshData {
             ? cylinderMesh(shape, shape.sides ?? 4, 0)
             : boxMesh(shape));
   return transformMesh(raw, shape);
+}
+
+/** A mesh made in a group's own frame, put where the group stands: stretched, turned and mirrored. */
+export function placeGroupChildMesh(mesh: MeshData, group: WorkplaneShape): MeshData {
+  const scale = groupedChildrenDisplayScale(group);
+  return transformMesh({ ...mesh, vertices: mesh.vertices.map(([x, y, z]) => [x * scale.x, y * scale.y, z * scale.z] as Vec3) }, group);
 }
 
 export function appendMeshData(vertices: Vec3[], faces: [number, number, number][], mesh: MeshData) {
@@ -882,9 +926,105 @@ const meshAabbCache = new WeakMap<WorkplaneShape, Cuboid>();
 export function meshAabb(shape: WorkplaneShape): Cuboid {
   const cached = meshAabbCache.get(shape);
   if (cached) return { ...cached };
-  const bounds = uncachedMeshAabb(shape);
+  const bounds = importedMeshPoseAabb(shape) ?? uncachedMeshAabb(shape);
   meshAabbCache.set(shape, bounds);
   return { ...bounds };
+}
+
+/**
+ * Bounds of an imported mesh at the origin, per mesh and per pose (size, turn, mirror). Moving a
+ * part makes a new shape object on every frame, and the inspector asks for its bounds each time;
+ * re-reading a million-triangle scan for that took about a third of a second per frame. Moving
+ * only shifts the bounds, so the scan is read once per pose.
+ */
+const importedPoseBoundsCache = new WeakMap<object, { indices: unknown; poses: Map<string, Cuboid> }>();
+const MAX_POSES_PER_MESH = 16;
+
+export function importedMeshPoseKey(shape: WorkplaneShape) {
+  return [
+    shapeWidth(shape),
+    shapeDepth(shape),
+    shape.height,
+    shape.rotationX ?? 0,
+    shapeYawDegrees(shape),
+    shape.rotationZ ?? 0,
+    mirrorSign(shape.mirrorX),
+    mirrorSign(shape.mirrorY),
+    mirrorSign(shape.mirrorZ),
+  ].join("|");
+}
+
+function importedMeshPoseAabb(shape: WorkplaneShape): Cuboid | null {
+  if (!shapeUsesImportedMesh(shape) || shape.importedMesh.positions.length < 9) return null;
+  // A part that keeps its rounded edges while resized moves its points unevenly; measure it fully.
+  if (preservesEdgeTreatmentSize(shape)) return null;
+  const mesh = shape.importedMesh;
+  const key = importedMeshPoseKey(shape);
+  // Keyed by the corner list itself: undo hands back a new mesh object around the same corners.
+  let entry = importedPoseBoundsCache.get(mesh.positions);
+  if (entry && entry.indices !== mesh.indices) entry = undefined;
+  let local = entry?.poses.get(key);
+  if (!local) {
+    const atOrigin = { ...shape, x: 0, z: 0, elevation: 0 };
+    local = scannedMeshAabb(atOrigin, mesh) ?? shapeAabb(atOrigin);
+    if (!entry) {
+      entry = { indices: mesh.indices, poses: new Map() };
+      importedPoseBoundsCache.set(mesh.positions, entry);
+    }
+    if (entry.poses.size >= MAX_POSES_PER_MESH) entry.poses.delete(entry.poses.keys().next().value as string);
+    entry.poses.set(key, local);
+  }
+  const elevation = shape.elevation ?? 0;
+  return {
+    minX: local.minX + shape.x,
+    maxX: local.maxX + shape.x,
+    minY: local.minY + elevation,
+    maxY: local.maxY + elevation,
+    minZ: local.minZ + shape.z,
+    maxZ: local.maxZ + shape.z,
+  };
+}
+
+/**
+ * Bounds straight from an imported mesh's corners, posed as importedMeshForShape and transformMesh
+ * pose them. Building that mesh to measure it took several hundred MB for a million-triangle scan.
+ */
+function scannedMeshAabb(shape: WorkplaneShape, mesh: NonNullable<WorkplaneShape["importedMesh"]>): Cuboid | null {
+  const { positions } = mesh;
+  const e = poseMatrix(shape).elements;
+  const mirrorX = mirrorSign(shape.mirrorX);
+  const mirrorY = mirrorSign(shape.mirrorY);
+  const mirrorZ = mirrorSign(shape.mirrorZ);
+  const width = shapeWidth(shape);
+  const depth = shapeDepth(shape);
+  const height = shape.height;
+  const baseWidth = Math.max(0.001, mesh.baseWidth);
+  const baseDepth = Math.max(0.001, mesh.baseDepth);
+  const baseHeight = Math.max(0.001, mesh.baseHeight);
+  const centerY = height / 2;
+  const originY = (shape.elevation ?? 0) + centerY;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i] * width / baseWidth * mirrorX;
+    const y = (positions[i + 1] * height / baseHeight - centerY) * mirrorY;
+    const z = positions[i + 2] * depth / baseDepth * mirrorZ;
+    const px = e[0] * x + e[4] * y + e[8] * z + shape.x;
+    const py = e[1] * x + e[5] * y + e[9] * z + originY;
+    const pz = e[2] * x + e[6] * y + e[10] * z + shape.z;
+    // Math.min and max, not comparisons: a corner that isn't a number must show up in the result.
+    minX = Math.min(minX, px);
+    minY = Math.min(minY, py);
+    minZ = Math.min(minZ, pz);
+    maxX = Math.max(maxX, px);
+    maxY = Math.max(maxY, py);
+    maxZ = Math.max(maxZ, pz);
+  }
+  return [minX, minY, minZ, maxX, maxY, maxZ].every(Number.isFinite) ? { minX, maxX, minY, maxY, minZ, maxZ } : null;
 }
 
 function uncachedMeshAabb(shape: WorkplaneShape): Cuboid {

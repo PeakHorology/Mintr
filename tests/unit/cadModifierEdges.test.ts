@@ -106,3 +106,15 @@ describe("CAD modifier hole-rim selection", () => {
     expect(filletEnd.angle).toBe(0);
   });
 });
+
+describe("treatment detail face limit", () => {
+  it("copes with a very long face list and ignores bad areas", () => {
+    const areas = Array.from({ length: 200_000 }, () => 1);
+    areas[150_000] = 10;
+    areas[7] = Number.NaN;
+    areas[8] = Number.POSITIVE_INFINITY;
+    expect(treatmentDetailFaceAreaLimit(areas)).toBeCloseTo(3);
+    expect(treatmentDetailFaceAreaLimit([])).toBe(0);
+    expect(treatmentDetailFaceAreaLimit([0, -4, Number.NaN])).toBe(0);
+  });
+});

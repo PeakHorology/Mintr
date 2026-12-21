@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { allowPath, findPeakcadArg, registerProjectFileIpc } = require("./projectFile.cjs");
 const { createModelServer } = require("./mcpBridge.cjs");
+const { settleBeforeClose } = require("./closeGuard.cjs");
 const { registerUpdateIpc, deferPendingInstaller, launchPendingInstaller } = require("./updateCheck.cjs");
 const { registerSlicerIpc } = require("./slicerIpc.cjs");
 const { registerKernelIpc, stopKernel } = require("./kernelHost.cjs");
@@ -60,6 +61,11 @@ function grantOpenPath(filePath) {
 let pendingOpenPath = grantOpenPath(findPeakcadArg(process.argv));
 // Set when the page crashed and was reloaded, so it can say the design was recovered.
 let recoveredFromCrash = false;
+// Locked folders the page has open, kept here only while the app runs. A crashed page reloads
+// with nothing in memory, which asked for every folder password again mid-design. Handed back
+// once after a crash reload; any other page start clears them, so a normal restart stays locked.
+const carriedFolderUnlocks = new Map();
+let carryFolderUnlocksAcrossReload = false;
 // Reloads in the last minute. A page that keeps crashing is left alone rather than looping.
 let recentCrashReloads = [];
 const CRASH_RELOAD_WINDOW_MS = 60_000;
@@ -354,32 +360,33 @@ let saveBeforeCloseRequestId = 0;
  */
 let flushBeforeCloseRequestId = 0;
 
-/** Ask the page to land its debounced autosave. Resolves within a bounded time either way. */
-function requestRendererFlush(window, timeoutMs = 8000) {
+/**
+ * Ask the page to land its debounced autosave: "saved", "failed", or "gone" when there is no page
+ * to ask. A slow save simply hasn't resolved yet; closeGuard.cjs decides how long to wait.
+ */
+function requestRendererFlush(window) {
   return new Promise((resolve) => {
     const contents = window.webContents;
-    if (contents.isDestroyed() || contents.isLoading()) {
-      resolve(false);
+    if (contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) {
+      resolve("gone");
       return;
     }
     flushBeforeCloseRequestId += 1;
     const requestId = flushBeforeCloseRequestId;
     let settled = false;
-    const finish = (ok) => {
+    const finish = (result) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       ipcMain.removeListener("peakcad:flush-before-close-result", onResult);
       contents.removeListener("render-process-gone", onGone);
       contents.removeListener("destroyed", onGone);
-      resolve(ok);
+      resolve(result);
     };
     const onResult = (event, id, ok) => {
       if (event.sender !== contents || id !== requestId) return;
-      finish(ok === true);
+      finish(ok === true ? "saved" : "failed");
     };
-    const onGone = () => finish(false);
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const onGone = () => finish("gone");
     ipcMain.on("peakcad:flush-before-close-result", onResult);
     contents.on("render-process-gone", onGone);
     contents.on("destroyed", onGone);
@@ -472,9 +479,19 @@ function createWindow(port) {
     event.preventDefault();
     if (flushInFlight) return;
     flushInFlight = true;
-    void requestRendererFlush(window).then(() => {
+    void settleBeforeClose({
+      flush: () => requestRendererFlush(window),
+      ask: (options, signal) => dialog.showMessageBox(window, { ...options, signal }).then(({ response }) => response),
+      isGone: () => window.isDestroyed(),
+    }).then((mayClose) => {
       flushInFlight = false;
       if (window.isDestroyed()) return;
+      if (!mayClose) {
+        closeRequested = false;
+        // A downloaded update waits for the next close.
+        deferPendingInstaller();
+        return;
+      }
       flushedForClose = true;
       window.close();
     });
@@ -587,6 +604,7 @@ function createWindow(port) {
     if (recentCrashReloads.length >= MAX_CRASH_RELOADS) return;
     recentCrashReloads.push(now);
     recoveredFromCrash = true;
+    carryFolderUnlocksAcrossReload = true;
     setTimeout(() => {
       if (!window.isDestroyed()) window.webContents.reload();
     }, 250);
@@ -650,6 +668,21 @@ if (!gotSingleInstanceLock) {
       return next;
     });
     ipcMain.handle("peakcad:fullscreen-state", () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()));
+    ipcMain.on("peakcad:keep-folder-unlock", (_event, folderId, password) => {
+      if (typeof folderId !== "string" || !folderId || folderId.length > 200) return;
+      if (typeof password !== "string" || !password || password.length > 1000) return;
+      carriedFolderUnlocks.set(folderId, password);
+    });
+    ipcMain.on("peakcad:drop-folder-unlock", (_event, folderId) => {
+      if (typeof folderId === "string") carriedFolderUnlocks.delete(folderId);
+    });
+    // Synchronous, so the page has its folders back before it decides whether to ask.
+    ipcMain.on("peakcad:take-folder-unlocks", (event) => {
+      const carried = carryFolderUnlocksAcrossReload ? Object.fromEntries(carriedFolderUnlocks) : {};
+      carryFolderUnlocksAcrossReload = false;
+      if (Object.keys(carried).length === 0) carriedFolderUnlocks.clear();
+      event.returnValue = carried;
+    });
     ipcMain.handle("peakcad:take-crash-recovery", () => {
       const recovered = recoveredFromCrash;
       recoveredFromCrash = false;

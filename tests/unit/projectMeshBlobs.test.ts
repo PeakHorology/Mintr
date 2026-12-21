@@ -5,6 +5,8 @@ import {
   createCollectingSink,
   dehydrateHistoryEntry,
   dehydrateShape,
+  designHasLostParts,
+  fillLostParts,
   hydrateStoredProjectRecord,
   isStoredProjectRecord,
   mergeHistoryHead,
@@ -198,5 +200,52 @@ describe("mergeHistoryHead", () => {
 
   it("starts a history from the head when there is no checkpoint", () => {
     expect(mergeHistoryHead(undefined, undefined, entry("x"))).toEqual({ history: [entry("x")], historyIndex: 0 });
+  });
+
+  it("tells a new edit that ends up like an older step from an undo to that step", () => {
+    const history = [entry("a"), entry("b"), entry("c")];
+    expect(mergeHistoryHead(history, 2, entry("a"), 0)).toEqual({ history, historyIndex: 0 });
+    const edited = mergeHistoryHead(history, 2, entry("a"), 3);
+    expect(edited.history!.map((item) => item.fingerprint)).toEqual(["a", "b", "c", "a"]);
+    expect(edited.historyIndex).toBe(3);
+    // Undone to the first step, then a new edit: the steps after it are gone.
+    const branched = mergeHistoryHead(history, 2, entry("d"), 1);
+    expect(branched.history!.map((item) => item.fingerprint)).toEqual(["a", "d"]);
+    expect(branched.historyIndex).toBe(1);
+  });
+});
+
+describe("parts whose stored mesh is missing", () => {
+  const good = () => meshShape("scan", [...tricky]);
+  const lose = (shapes: WorkplaneShape[]) => {
+    const { record } = migrateLegacyProjectRecord({ id: "p", revision: 1, updatedAt: 1, shapes });
+    return roundTrip(record, new Map()).shapes;
+  };
+
+  it("are noticed, also inside a group and when only the exact body is gone", () => {
+    expect(designHasLostParts([good()])).toBe(false);
+    const lost = lose([good()]);
+    expect(lost[0].importedMesh).toMatchObject({ lost: "mesh", positions: [] });
+    expect(designHasLostParts(lost)).toBe(true);
+    const { record, blobs } = migrateLegacyProjectRecord({ id: "p", revision: 1, updatedAt: 1, shapes: [meshShape("step", [...tricky], { brepStep: "ISO" })] });
+    blobs.forEach((blob, key) => blob.text && blobs.delete(key));
+    expect(designHasLostParts(roundTrip(record, blobs).shapes)).toBe(true);
+    // Saved and opened again, it is still known to be missing.
+    expect(designHasLostParts(lose(lost))).toBe(true);
+  });
+
+  it("don't count a group's own mesh, which is made again from its parts", () => {
+    const box = { ...good(), id: "box", kind: "box" as const, importedMesh: undefined };
+    expect(designHasLostParts(lose([{ ...good(), groupedShapes: [box] }]))).toBe(false);
+    expect(designHasLostParts(lose([{ ...good(), groupedShapes: [good()] }]))).toBe(true);
+  });
+
+  it("come back from the saved file, but only as the same mesh", () => {
+    const moved = lose([good()]).map((shape) => ({ ...shape, x: 40 }));
+    const filled = fillLostParts(moved, [good()]);
+    expect(filled[0]).toMatchObject({ x: 40, importedMesh: { positions: tricky } });
+    expect(designHasLostParts(filled)).toBe(false);
+    expect(designHasLostParts(fillLostParts(moved, [meshShape("scan", [...tricky, ...tricky])]))).toBe(true);
+    expect(designHasLostParts(fillLostParts(moved, []))).toBe(true);
   });
 });

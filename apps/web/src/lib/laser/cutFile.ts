@@ -1,4 +1,4 @@
-import type { ManifoldToplevel, SimplePolygon, Vec2 } from "manifold-3d";
+import type { CrossSection, ManifoldToplevel, SimplePolygon, Vec2 } from "manifold-3d";
 import type { MeshData } from "@/lib/editorShapeMesh";
 import type { CutFileStyle } from "@/lib/laserMachine";
 import { arcBulge, fitPath } from "@/lib/laser/arcFit";
@@ -48,6 +48,8 @@ export type CutLayout = {
   scoreLength: number;
   /** Parts that left nothing to cut, such as a part seen edge on. */
   skipped: string[];
+  /** Holes and gaps narrower than the beam, which close up in the cut, by part. */
+  closed: { name: string; count: number }[];
 };
 
 export type CutLayoutOptions = {
@@ -97,6 +99,60 @@ function pathLength(points: readonly Vec2[], closed: boolean) {
   return length;
 }
 
+const ON_LINE_MM = 0.002;
+
+/**
+ * Cuts each line wherever another line's corner sits on it. Two parts that share only some of a
+ * side then have that stretch in common, and it can be kept once like a whole shared side.
+ */
+function splitAtCorners(loops: readonly Vec2[][]): Vec2[][] {
+  const corners = [...new Map(loops.flat().map((point) => [key(point), point])).values()].sort((a, b) => a[0] - b[0]);
+  const firstFrom = (x: number) => {
+    let low = 0;
+    let high = corners.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (corners[middle][0] < x) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  return loops.map((loop) => loop.flatMap((a, index) => {
+    const b = loop[(index + 1) % loop.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy);
+    if (length < ON_LINE_MM * 2) return [a];
+    const right = Math.max(a[0], b[0]) + ON_LINE_MM;
+    const low = Math.min(a[1], b[1]) - ON_LINE_MM;
+    const high = Math.max(a[1], b[1]) + ON_LINE_MM;
+    const found: { along: number; point: Vec2 }[] = [];
+    for (let i = firstFrom(Math.min(a[0], b[0]) - ON_LINE_MM); i < corners.length && corners[i][0] <= right; i += 1) {
+      const point = corners[i];
+      if (point[1] < low || point[1] > high) continue;
+      const along = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length;
+      const off = Math.abs((point[0] - a[0]) * dy - (point[1] - a[1]) * dx) / length;
+      if (off <= ON_LINE_MM && along > ON_LINE_MM && along < length - ON_LINE_MM) found.push({ along, point });
+    }
+    return [a, ...found.sort((left, next) => left.along - next.along).map((entry) => entry.point)];
+  }));
+}
+
+/** Takes out points that sit on a straight run, left where a line was split but nothing was shared. */
+function straighten(path: CutPath): CutPath {
+  const { points, closed } = path;
+  const kept = points.filter((point, index) => {
+    if (!closed && (index === 0 || index === points.length - 1)) return true;
+    const a = points[(index + points.length - 1) % points.length];
+    const b = points[(index + 1) % points.length];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < 1e-9) return true;
+    const along = ((point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1])) / length;
+    return along < 0 || along > length || Math.abs((point[0] - a[0]) * (b[1] - a[1]) - (point[1] - a[1]) * (b[0] - a[0])) / length > 1e-6;
+  });
+  return kept.length >= (closed ? 3 : 2) ? { points: kept, closed } : path;
+}
+
 function key(point: Vec2) {
   return `${Math.round(point[0] * SNAP)},${Math.round(point[1] * SNAP)}`;
 }
@@ -106,7 +162,8 @@ function key(point: Vec2) {
  * cutting it twice burns the edge, so the shared edge is kept once and the rest
  * is joined back into as few paths as it can.
  */
-function joinOnce(loops: readonly Vec2[][]): CutPath[] {
+function joinOnce(whole: readonly Vec2[][]): CutPath[] {
+  const loops = splitAtCorners(whole);
   const segments = new Map<string, [Vec2, Vec2]>();
   for (const loop of loops) {
     for (let i = 0; i < loop.length; i += 1) {
@@ -121,7 +178,7 @@ function joinOnce(loops: readonly Vec2[][]): CutPath[] {
   }
   // Loops that shared nothing come back as they were.
   if (segments.size === loops.reduce((sum, loop) => sum + loop.length, 0)) {
-    return loops.map((loop) => ({ points: loop, closed: true }));
+    return whole.map((loop) => ({ points: loop, closed: true }));
   }
   const byPoint = new Map<string, string[]>();
   for (const [id, [a, b]] of segments) {
@@ -160,7 +217,7 @@ function joinOnce(loops: readonly Vec2[][]): CutPath[] {
     const closed = points.length > 3 && key(points[0]) === key(points[points.length - 1]);
     paths.push({ points: closed ? points.slice(0, -1) : points, closed });
   }
-  return paths;
+  return paths.map(straighten);
 }
 
 function boundsOf(points: readonly Vec2[]) {
@@ -189,6 +246,21 @@ export function footprintOutline(runtime: ManifoldToplevel, mesh: MeshData): Vec
   return loops;
 }
 
+/**
+ * How many holes and gaps in a part are too narrow for the beam. The cut line would have to run
+ * down both sides at once, so it leaves them out and the part comes out solid there.
+ */
+function closedGaps(outline: CrossSection, grown: CrossSection, kerf: number) {
+  const back = grown.offset(-kerf / 2, "Round", 2, 32);
+  const lost = back.subtract(outline);
+  // Rounding leaves hair-thin slivers along curves, and the beam rounds every inside corner a little.
+  const real = lost.offset(-0.01, "Miter", 2);
+  const pieces = real.decompose();
+  const count = pieces.filter((piece) => piece.area() > Math.max(0.01, (kerf / 2) ** 2)).length;
+  [back, lost, real, ...pieces].forEach((section) => section.delete());
+  return count;
+}
+
 /** Lays out every part's lines and areas. Needs Manifold for the outlines. */
 export function buildCutLayout(runtime: ManifoldToplevel, parts: readonly CutPart[], options: CutLayoutOptions = {}): CutLayout {
   const kerf = Math.max(0, options.kerfMm ?? 0);
@@ -196,6 +268,7 @@ export function buildCutLayout(runtime: ManifoldToplevel, parts: readonly CutPar
   const scoreLoops: Vec2[][] = [];
   const engraveShapes: SimplePolygon[] = [];
   const skipped: string[] = [];
+  const closed: CutLayout["closed"] = [];
   for (const part of parts) {
     const triangles = footprintTriangles(part.mesh);
     if (triangles.length === 0) {
@@ -212,6 +285,8 @@ export function buildCutLayout(runtime: ManifoldToplevel, parts: readonly CutPar
     // Round corners are right: that is the path the centre of a round beam takes round a sharp corner.
     if (part.job === "cut" && kerf > 0) {
       const grown = outline.offset(kerf / 2, "Round", 2, 32);
+      const count = closedGaps(outline, grown, kerf);
+      if (count > 0) closed.push({ name: part.name, count });
       outline.delete();
       outline = grown;
     }
@@ -251,7 +326,17 @@ export function buildCutLayout(runtime: ManifoldToplevel, parts: readonly CutPar
     cutLength: cut.reduce((sum, path) => sum + pathLength(path.points, path.closed), 0),
     scoreLength: score.reduce((sum, path) => sum + pathLength(path.points, path.closed), 0),
     skipped,
+    closed,
   };
+}
+
+/** What to tell someone before a cut file leaves out gaps the beam can't cut. Null when none are lost. */
+export function closedGapNotice(layout: CutLayout, kerfMm: number): string | null {
+  if (layout.closed.length === 0) return null;
+  const count = layout.closed.reduce((sum, part) => sum + part.count, 0);
+  const names = layout.closed.slice(0, 3).map((part) => part.name).join(", ") + (layout.closed.length > 3 ? " and others" : "");
+  const them = count === 1 ? "it" : "them";
+  return `Could not keep ${count === 1 ? "a narrow gap" : `${count} narrow gaps`} in ${names}: the laser's cut is ${Number(kerfMm.toFixed(2))} mm wide. Widen ${them}, or save again to cut without ${them}.`;
 }
 
 const MARGIN_MM = 1;

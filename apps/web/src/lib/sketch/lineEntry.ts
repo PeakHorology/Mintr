@@ -6,6 +6,8 @@ export type LineEntry = {
 
 /** Parse `50`, `50<30`, and sums such as `20+30<45`. */
 export function parseLineEntry(raw: string): LineEntry | null {
+  // Two numbers with only a space between them are not one number: "1 2" is not 12.
+  if (/[\d.]\s+[\d.]/.test(raw)) return null;
   const text = raw.trim().replace(/\s+/g, "");
   if (!text) return null;
   const parts = text.split("<");

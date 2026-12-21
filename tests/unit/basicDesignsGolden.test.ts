@@ -7,7 +7,13 @@ import { shapeExportQualityHint } from "@/lib/stepQuality";
 import { tinkercadToShapes, type TinkercadPayload } from "@/lib/tinkercadImport";
 import type { WorkplaneShape } from "@/types/sketchforge";
 import { cornerEdgeIds, kernelEngine, testBox } from "../helpers/kernelReplayEngine";
+import { runManifoldBooleanHere } from "../helpers/manifoldWorker";
 import { hasWasmKernel, startWasmKernel, type WasmKernelClient } from "../helpers/wasmKernel";
+
+vi.mock("@/lib/manifoldBooleanClient", async (original) => ({
+  ...await original<typeof import("@/lib/manifoldBooleanClient")>(),
+  runManifoldBooleanInWorker: (request: Parameters<typeof runManifoldBooleanHere>[0]) => runManifoldBooleanHere(request),
+}));
 
 /**
  * The safety net for designs people already have. Each design here is built the way the app

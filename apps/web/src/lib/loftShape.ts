@@ -3,6 +3,7 @@ import { createLocalId } from "@/lib/localIds";
 import { materialOutlines } from "@/lib/sketch/profiles";
 import { meshInLocalFrame, pathArea, serializeSketchLoop } from "@/lib/sketchExtrusionSolid";
 import { planeUVToWorld, resolveSketchPlane } from "@/lib/sketchPlane";
+import { flatSideCount } from "@/lib/shapeBounds";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import type {
   LoftLoop,
@@ -422,7 +423,8 @@ function sectionForShape(shape: WorkplaneShape): LoftSection | string {
   } else if (shape.kind === "box") {
     local = rectLoop(0, 0, width / 2, depth / 2);
   } else if (shape.kind === "cylinder") {
-    local = circleLoop(0, 0, width / 2, depth / 2);
+    const flatSides = flatSideCount(shape);
+    local = flatSides ? polygonLoop(flatSides, width / 2, depth / 2) : circleLoop(0, 0, width / 2, depth / 2);
   } else if (shape.kind === "polygon") {
     local = polygonLoop(shape.sides ?? 6, width / 2, depth / 2);
   }

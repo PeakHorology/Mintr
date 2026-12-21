@@ -3,6 +3,7 @@ import { mirrorSideAxis, mirrorSideFromLabel } from "@/lib/mirrorCopy";
 import { alignCoordinate, alignmentBounds, alignmentLabel } from "@/lib/editorBoolean";
 import type { EditorHistoryEntry, HistoryDesignKind } from "@/lib/editorHistory";
 import { sameEdgeFingerprints, type EdgeTreatmentFingerprint } from "@/lib/edgeTreatmentRematch";
+import { compactReshape, fullReshape, type FullReshape } from "@/lib/shapeReshape";
 import { isDefaultSketchPlane } from "@/lib/sketchPlane";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { AlignAxis, AlignTarget, EdgeTreatmentFeature, PartFeature, SketchPlane, SketchProfile, WorkplaneShape } from "@/types/sketchforge";
@@ -257,8 +258,15 @@ function shapeSignature(shape: WorkplaneShape): string {
     roundMm(shape.rotationZ),
     sketch,
     treatmentSignature(shape),
+    reshapeSignature(shape),
     children,
   ].join("|");
+}
+
+/** The part's Reshape settings in whole numbers, as the inspector shows them. Empty for a plain part. */
+function reshapeSignature(shape: WorkplaneShape) {
+  const spec = compactReshape(shape.reshape);
+  return spec ? JSON.stringify(spec, (_key, value: unknown) => (typeof value === "number" ? Math.round(value) : value)) : "";
 }
 
 function treatmentSignature(shape: WorkplaneShape) {
@@ -383,6 +391,7 @@ function classifyChange(prev: readonly WorkplaneShape[], next: readonly Workplan
   if (pulled) {
     return { cue: "pushPull", included: true, label: pulled.step.distance < 0 ? "Push a face in" : "Pull a face out" };
   }
+  if (reshapeOnlyScene(prev, next)) return { cue: "model", included: true, label: "Reshape the part" };
   if (sizeOnlyScene(prev, next)) return { cue: "model", included: true, label: "Change the size" };
   if (rotationOnlyScene(prev, next)) return { cue: "model", included: true, label: "Turn the part" };
   if (somethingMoved(prev, next)) return { cue: "model", included: true, label: "Move a part" };
@@ -453,7 +462,7 @@ function pushPullStepSatisfied(step: GuideStep, history: readonly EditorHistoryE
   const prev = history[step.historyIndex - 1]?.shapes ?? [];
   const target = history[step.historyIndex]?.shapes;
   const wanted = target ? addedPushPull(prev, target) : null;
-  if (!wanted) return target ? sceneMatchesGuide(shapes, target) : false;
+  if (!wanted) return target ? sceneMatchesGuide(withoutReshape(shapes), withoutReshape(target)) : false;
   if (!hostSizeRemains(shapes, [wanted.host])) return false;
   let found = false;
   walkShapes(shapes, (shape) => {
@@ -491,6 +500,66 @@ function withoutTreatments(shapes: readonly WorkplaneShape[]): WorkplaneShape[] 
     edgeTreatments: undefined,
     groupedShapes: shape.groupedShapes ? withoutTreatments(shape.groupedShapes) : shape.groupedShapes,
   }));
+}
+
+/**
+ * Only a Reshape step asks for a reshape. Every other step looks past it, so a guide recorded
+ * when Mintr skipped those steps still plays to the end.
+ */
+function withoutReshape(shapes: readonly WorkplaneShape[]): WorkplaneShape[] {
+  return shapes.map((shape) => ({
+    ...shape,
+    reshape: undefined,
+    groupedShapes: shape.groupedShapes ? withoutReshape(shape.groupedShapes) : shape.groupedShapes,
+  }));
+}
+
+/** The parts whose Reshape settings this change touched, as they are after it. */
+function reshapedParts(prev: readonly WorkplaneShape[], next: readonly WorkplaneShape[]) {
+  const before = new Map(prev.map((shape) => [shape.id, shape]));
+  return next.filter((shape) => {
+    const prior = before.get(shape.id);
+    return Boolean(prior && reshapeSignature(prior) !== reshapeSignature(shape));
+  });
+}
+
+function reshapeOnlyScene(prev: readonly WorkplaneShape[], next: readonly WorkplaneShape[]) {
+  return reshapedParts(prev, next).length > 0 && sceneMatchesGuide(withoutReshape(prev), withoutReshape(next));
+}
+
+/**
+ * The learner's parts have the reshape from this step, or the one a later step of the guide
+ * leaves them with: a second change to the same part must not undo the first tick.
+ */
+function reshapeStepSatisfied(
+  parts: readonly WorkplaneShape[],
+  step: GuideStep,
+  history: readonly EditorHistoryEntry[],
+  shapes: readonly WorkplaneShape[],
+  steps: readonly GuideStep[],
+) {
+  const mine: string[] = [];
+  walkShapes(shapes, (shape) => mine.push(`${shapeRole(shape)}|${reshapeSignature(shape)}`));
+  const has = (wanted: readonly WorkplaneShape[]) => {
+    const pool = [...mine];
+    return wanted.every((shape) => {
+      const index = pool.indexOf(`${shapeRole(shape)}|${reshapeSignature(shape)}`);
+      if (index < 0) return false;
+      pool.splice(index, 1);
+      return true;
+    });
+  };
+  if (has(parts)) return true;
+  return steps.some((later) => {
+    if (!later.included || later.historyIndex <= step.historyIndex) return false;
+    const state = history[later.historyIndex]?.shapes ?? [];
+    const then: WorkplaneShape[] = [];
+    walkShapes(state, (shape) => {
+      if (parts.some((part) => part.id === shape.id)) then.push(shape);
+    });
+    // The part was deleted, or made into something else, by then: the whole design has to match.
+    return then.length === parts.length ? has(then) : sceneMatchesGuide(shapes, state);
+  });
 }
 
 function targetTreatment(shapes: readonly WorkplaneShape[], kind: "chamfer" | "fillet"): EdgeTreatmentFeature | null {
@@ -634,7 +703,7 @@ function edgeStepSatisfied(
   if (!target) return false;
   if (step.cue !== "chamfer" && step.cue !== "fillet") return false;
   const amount = treatmentAmount(target, step.cue);
-  if (amount == null) return sceneMatchesGuide(shapes, target);
+  if (amount == null) return sceneMatchesGuide(withoutReshape(shapes), withoutReshape(target));
   return hostSizeRemains(shapes, target) && treatmentMatchesGuide(shapes, target, step.cue);
 }
 
@@ -656,6 +725,7 @@ function placementUnchanged(prior: WorkplaneShape, shape: WorkplaneShape) {
     && roundMm(prior.rotationZ) === roundMm(shape.rotationZ)
     && sketchSignature(prior.sketchProfile) === sketchSignature(shape.sketchProfile)
     && treatmentSignature(prior) === treatmentSignature(shape)
+    && reshapeSignature(prior) === reshapeSignature(shape)
     && (prior.groupedShapes?.length ?? 0) === (shape.groupedShapes?.length ?? 0);
 }
 
@@ -1014,6 +1084,11 @@ function guideStepSatisfied(
   const prev = history[step.historyIndex - 1]?.shapes ?? [];
   const target = history[step.historyIndex]?.shapes;
   if (!target) return false;
+  const reshaped = step.cue === "model" ? reshapedParts(prev, target) : [];
+  if (reshaped.length) {
+    if (!reshapeStepSatisfied(reshaped, step, history, shapes, steps)) return false;
+    if (reshapeOnlyScene(prev, target)) return true;
+  }
   if (step.cue === "sketch") return looseScene(withoutTreatments(target), withoutTreatments(shapes));
   if (step.cue === "group") return groupArrangement(target, shapes);
   if (soloPlacementStep(step, history)) return true;
@@ -1044,7 +1119,7 @@ function guideStepSatisfied(
       return arrangementMatches(target, shapes);
     }
   }
-  return sceneMatchesGuide(withoutTreatments(shapes), withoutTreatments(target));
+  return sceneMatchesGuide(withoutReshape(withoutTreatments(shapes)), withoutReshape(withoutTreatments(target)));
 }
 
 /**
@@ -1087,7 +1162,19 @@ export function proposeGuideSteps(history: readonly EditorHistoryEntry[], histor
     // or a change that puts the model back the way it already was.
     if (/^(selection hidden|selection visible|showed )/i.test(step.label)) step.included = false;
     else if (soloPlacementStep(step, history)) step.included = false;
-    else if (seen.has(signature) && step.cue === "model") step.included = false;
+    else if (seen.has(signature) && step.cue === "model") {
+      step.included = false;
+      if (reshapeOnlyScene(prev, next)) {
+        // Reset, or put back by hand: the reshapes it undid are not for the learner either.
+        for (let at = steps.length - 1; at >= 0; at -= 1) {
+          const undone = steps[at];
+          const before = history[undone.historyIndex - 1]?.shapes ?? [];
+          if (!reshapeOnlyScene(before, history[undone.historyIndex]?.shapes ?? [])) break;
+          if (sceneSignature(history[undone.historyIndex]?.shapes ?? []) === signature) break;
+          undone.included = false;
+        }
+      }
+    }
     seen.add(signature);
     steps.push(step);
   }
@@ -1413,8 +1500,45 @@ function changedMeasurement(prev: readonly WorkplaneShape[], next: readonly Work
     if (Math.abs(prior.height - shape.height) >= 0.5) changes.push(`Height to ${formatMm(shape.height)}`);
     if (changes.length) lines.push(`Set ${changes.join(", ")}.`);
   }
+  const reshaped = reshapeSentence(prev, next);
+  if (reshaped) lines.push(reshaped);
   if (lines.length) return lines.join(" ");
   return "Change the model until it matches this step.";
+}
+
+const RESHAPE_SIDE_NAME = { right: "Right", left: "Left", front: "Front", back: "Back" } as const;
+
+/** The Reshape settings that changed, by the names on the card: "In Reshape, set Top size to 50 and Twist to 90." */
+function reshapeSentence(prev: readonly WorkplaneShape[], next: readonly WorkplaneShape[]) {
+  const before = new Map(prev.map((shape) => [shape.id, shape]));
+  return reshapedParts(prev, next).map((shape) => {
+    const was = fullReshape(before.get(shape.id)?.reshape);
+    const now = fullReshape(shape.reshape);
+    const rows: Array<[string, (spec: FullReshape) => number | string, boolean?]> = [
+      ["Top size", (spec) => Math.round(spec.top)],
+      ["Bottom size", (spec) => Math.round(spec.bottom)],
+      ["Twist", (spec) => Math.round(spec.turn)],
+      ["Lean left or right", (spec) => Math.round(spec.leanX)],
+      ["Lean back or front", (spec) => Math.round(spec.leanZ)],
+      ["Slope", (spec) => Math.round(100 - spec.slope.end)],
+      ["Slope down toward", (spec) => RESHAPE_SIDE_NAME[spec.slope.side], now.slope.end < 100],
+      ["Slope bend", (spec) => Math.round(spec.slope.curve), now.slope.end < 100],
+      ["Narrow", (spec) => Math.round(100 - spec.narrow.end)],
+      ["Narrow toward", (spec) => RESHAPE_SIDE_NAME[spec.narrow.side], now.narrow.end < 100],
+      ["Narrow starts at", (spec) => Math.round(spec.narrow.start), now.narrow.end < 100],
+      ["Narrow bend", (spec) => Math.round(spec.narrow.curve), now.narrow.end < 100],
+    ];
+    // A new slope or narrow names its side even when that is the usual one: Mintr first points
+    // it along the part's longer side, which may be another one.
+    const fresh = (label: string) => (label === "Slope down toward" && was.slope.end >= 100)
+      || (label === "Narrow toward" && was.narrow.end >= 100);
+    const changes = rows
+      .filter(([label, value, shown = true]) => shown && (value(was) !== value(now) || fresh(label)))
+      .map(([label, value]) => `${label} to ${value(now)}`);
+    if (!changes.length) return "";
+    const last = changes.pop()!;
+    return `In Reshape, set ${changes.length ? `${changes.join(", ")} and ` : ""}${last}.`;
+  }).filter(Boolean).join(" ");
 }
 
 export function guidePrompt(input: {

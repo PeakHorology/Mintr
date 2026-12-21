@@ -1,5 +1,6 @@
 import { isProOnlyLabel } from "@/components/workplane/proProperties";
 import { drivenByWithout, drivenPartChanges, type DrivenPart } from "@/components/workplane/valueDrivenPatches";
+import { buildGeneratedShape } from "@/lib/generatedShapes";
 import { inferCsgOp } from "@/lib/csgTree";
 import { cleanShapePatch, remeshCsgGroupFromWorldChildren, restoreGroupedChildren } from "@/lib/editorBoolean";
 import { cloneAsGroupChild, keepStoredChildValues } from "@/lib/editorGroup";
@@ -111,6 +112,22 @@ function stepsDiffer(a: readonly PartFeature[] | undefined, b: readonly PartFeat
 
 function sizeOf(shape: WorkplaneShape): [number, number, number] {
   return [shapeWidth(shape), shape.height, shapeDepth(shape)];
+}
+
+// Generated parts store triangles as a cache. Resizing that cache would stretch
+// details such as corner radii. Use the same generator as a typed inspector edit.
+export function applyDrivenPatch(part: WorkplaneShape, patch: Partial<WorkplaneShape>): WorkplaneShape {
+  if (!Object.keys(patch).length) return part;
+  const next = canonicalizeShape({ ...part, ...cleanShapePatch(patch) });
+  if (!next.generated || hasPartSteps(part) || part.groupedShapes?.length ||
+      (!patch.generated && !sizeDiffers(part, next))) return next;
+  const built = buildGeneratedShape(next.generated, {
+    width: shapeWidth(next), depth: shapeDepth(next), height: next.height,
+  }, next);
+  if (!built) throw new Error("Could not rebuild " + part.name + " with these measurements.");
+  // Generated sketch profiles carry fresh defaults. Keep the design's own
+  // formulas, including links to the enclosing group's Values.
+  return { ...built, values: next.values, drivenBy: next.drivenBy };
 }
 
 function sizeDiffers(a: WorkplaneShape, b: WorkplaneShape) {
@@ -277,7 +294,7 @@ async function rebuildGroup(
     context.problems.push(...driven.problems);
     drivenById.set(child.id, driven);
     const liveChild = liveById.get(child.id);
-    const patched = Object.keys(driven.patch).length ? canonicalizeShape({ ...child, ...cleanShapePatch(driven.patch) }) : child;
+    const patched = applyDrivenPatch(child, driven.patch);
     if (patched !== child || (liveChild && liveChild !== child && !sameOwnSettings(liveChild, child))) changedIds.add(child.id);
     return patched;
   });
@@ -389,7 +406,7 @@ export function valuesChangeIsInstant(body: WorkplaneShape): boolean {
  */
 export function withDrivenSettings(body: WorkplaneShape, outerScope?: ReadonlyMap<string, number>, unitMm = 1): WorkplaneShape {
   const driven = drivenPartChanges(body, outerScope, unitMm);
-  return Object.keys(driven.patch).length ? canonicalizeShape({ ...body, ...cleanShapePatch(driven.patch) }) : body;
+  return applyDrivenPatch(body, driven.patch);
 }
 
 /**
@@ -427,7 +444,7 @@ export async function rebuildBody(
     stopIfCancelled(context);
     const driven = drivenPartChanges(body, outerScope, context.unitMm);
     context.problems.push(...driven.problems);
-    const patched = Object.keys(driven.patch).length ? canonicalizeShape({ ...body, ...cleanShapePatch(driven.patch) }) : body;
+    const patched = applyDrivenPatch(body, driven.patch);
 
     if (body.groupedShapes?.length) {
       const forced = patched !== body || Boolean(driven.features) || Boolean(live && (!sameOwnSettings(live, body) || stepsDiffer(live.features, body.features)));

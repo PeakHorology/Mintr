@@ -460,6 +460,9 @@ export function buildGeneratedShape(spec: GeneratedSpec, size: GeneratedSize, pr
     rotation: previous.rotation ?? 0,
     rotationX: previous.rotationX ?? 0,
     rotationZ: previous.rotationZ ?? 0,
+    mirrorX: previous.mirrorX,
+    mirrorY: previous.mirrorY,
+    mirrorZ: previous.mirrorZ,
     // A rebuild starts from settings, so the old exact solid no longer matches.
     cadBrep: undefined,
     cadBrepFrame: undefined,

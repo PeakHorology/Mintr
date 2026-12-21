@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { WorkplaneShape } from "@/types/sketchforge";
 import { resolveShapeSides } from "@/lib/displayTessellation";
+import { reshapeFor, reshapeLeans, reshapeNarrows, reshapeSlopes } from "@/lib/shapeReshape";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 
 /**
@@ -17,7 +18,22 @@ const SIZE_EPS = 0.0005;
 // the origin (Z, then Y, then X) reproduces that product before the shape is
 // translated off-origin. Circular cylinders/cones with enough sides ignore yaw, matching the
 // editor's meshYawDegrees so the exported diameter is invariant.
+//
+// Only a body that is still round about its axis may drop its turn. A lean, slope or narrow
+// points one way, and a stored body (a fillet, a baked mesh) can have been changed on one side,
+// so both keep the turn the viewport draws them with.
 export function shapeYawDegrees(shape: WorkplaneShape): number {
+  if (shape.importedMesh || shape.cadBrep || shape.groupedShapes?.length || reshapePointsOneWay(shape)) return shape.rotation;
+  return footprintYawDegrees(shape);
+}
+
+function reshapePointsOneWay(shape: WorkplaneShape) {
+  const spec = reshapeFor(shape);
+  return Boolean(spec && (reshapeLeans(spec) || reshapeSlopes(spec) || reshapeNarrows(spec)));
+}
+
+/** The turn of the width x depth box round a part. A round footprint keeps its box square on. */
+export function footprintYawDegrees(shape: WorkplaneShape): number {
   // "polygon" is deliberately absent: an n-gon prism is not invariant around Y, so zeroing
   // its yaw exported a hex standoff flat-to-flat when the viewport showed it point-to-point.
   const round =
@@ -38,9 +54,17 @@ export function shapeYawDegrees(shape: WorkplaneShape): number {
 export const ROUND_YAW_MIN_SIDES = 48;
 
 function looksRound(shape: WorkplaneShape) {
-  if (shape.kind !== "cylinder" && shape.kind !== "cone") return true;
+  return flatSideCount(shape) === null;
+}
+
+/**
+ * How many flat sides a cylinder or cone was given on purpose (Sides set to 6 for a hexagon), or
+ * null when it is meant to be round. The exact engines build flats for these, never a circle.
+ */
+export function flatSideCount(shape: Pick<WorkplaneShape, "kind" | "sides">): number | null {
+  if (shape.kind !== "cylinder" && shape.kind !== "cone") return null;
   const sides = resolveShapeSides(shape.kind, shape.sides);
-  return sides == null || sides >= ROUND_YAW_MIN_SIDES;
+  return sides != null && sides < ROUND_YAW_MIN_SIDES ? sides : null;
 }
 
 export type AxisScale = { x: number; y: number; z: number };
@@ -97,7 +121,7 @@ export function worldAabb(shape: WorkplaneShape): Aabb {
   const hy = shape.height / 2;
   const hz = shapeDepth(shape) / 2;
   const center = new THREE.Vector3(shape.x, (shape.elevation ?? 0) + hy, shape.z);
-  const yaw = shapeYawDegrees(shape);
+  const yaw = footprintYawDegrees(shape);
   const tiltX = shape.rotationX ?? 0;
   const tiltZ = shape.rotationZ ?? 0;
   if (yaw === 0 && tiltX === 0 && tiltZ === 0) {

@@ -58,15 +58,12 @@ export function updateSelectedGroundFootprintPreviews(state: ThreeState, drag: D
   });
 }
 
-export function createSelectedGroundFootprint(shape: WorkplaneShape) {
+export function createSelectedGroundFootprint(shape: WorkplaneShape, current?: THREE.Object3D) {
   const frame = selectionFrameForShapes([shape], [shape.id]);
   if (!frame) {
     return null;
   }
 
-  const group = new THREE.Group();
-  group.name = "SelectedGroundFootprint";
-  group.userData.shapeId = shape.id;
   // Contact shadow on the workplane — always present so drag can slide it with the object.
   const y = 0.05;
   const footprint = [
@@ -75,6 +72,17 @@ export function createSelectedGroundFootprint(shape: WorkplaneShape) {
     framePoint(frame, frame.max.x, frame.min.y, frame.max.z),
     framePoint(frame, frame.min.x, frame.min.y, frame.max.z),
   ].map((point) => new THREE.Vector3(point.x, y, point.z));
+  const place = footprint.map((point) => `${point.x},${point.z}`).join("|");
+  if (current && current.userData.place === place) {
+    // A drag slides it along; the design has caught up now.
+    current.position.set(0, 0, 0);
+    current.updateMatrixWorld(true);
+    return current;
+  }
+  const group = new THREE.Group();
+  group.name = "SelectedGroundFootprint";
+  group.userData.shapeId = shape.id;
+  group.userData.place = place;
   const fillGeometry = new THREE.BufferGeometry();
   fillGeometry.setAttribute(
     "position",

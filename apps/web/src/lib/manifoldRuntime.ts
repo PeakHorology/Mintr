@@ -9,10 +9,11 @@ export function manifoldRuntimeIfReady(): ManifoldToplevel | null {
 }
 
 function manifoldAssetUrl(file: string) {
-  if (typeof window === "undefined") {
+  // `self` is the page or a background worker; tests have neither.
+  if (typeof self === "undefined" || !self.location) {
     return `/${file}`;
   }
-  return new URL(`/${file}`, window.location.origin).href;
+  return new URL(`/${file}`, self.location.origin).href;
 }
 
 /**

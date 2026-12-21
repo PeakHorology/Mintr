@@ -1,0 +1,233 @@
+{
+  "bodies": [
+    {
+      "name": "Adjustable mounting plate",
+      "combine": "group",
+      "values": [
+        {
+          "name": "plateWidth",
+          "expression": "100",
+          "min": 70,
+          "max": 200,
+          "note": "Overall width"
+        },
+        {
+          "name": "plateLength",
+          "expression": "50",
+          "min": 45,
+          "max": 110,
+          "note": "Front to back"
+        },
+        {
+          "name": "thickness",
+          "expression": "6",
+          "min": 3,
+          "max": 14,
+          "note": "Plate thickness"
+        },
+        {
+          "name": "bore",
+          "expression": "5",
+          "min": 3,
+          "max": 8,
+          "note": "Diameter of each hole"
+        },
+        {
+          "name": "margin",
+          "expression": "10",
+          "min": 8,
+          "max": 16,
+          "note": "Distance from the hole center to each edge"
+        },
+        {
+          "name": "corner",
+          "expression": "3",
+          "min": 1,
+          "max": 6,
+          "note": "Corner radius"
+        }
+      ],
+      "parts": [
+        {
+          "asset": "plate",
+          "name": "Rounded base",
+          "color": "#339782",
+          "links": [
+            {
+              "kind": "setting",
+              "key": "Width",
+              "expression": "plateWidth"
+            },
+            {
+              "kind": "setting",
+              "key": "Length",
+              "expression": "plateLength"
+            },
+            {
+              "kind": "setting",
+              "key": "Height",
+              "expression": "thickness"
+            },
+            {
+              "kind": "setting",
+              "key": "Corner radius",
+              "expression": "corner"
+            }
+          ]
+        },
+        {
+          "name": "Rear left hole",
+          "asset": "cylinder",
+          "hole": true,
+          "links": [
+            {
+              "kind": "setting",
+              "key": "Width",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Length",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Height",
+              "expression": "thickness"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset right",
+              "expression": "margin - plateWidth / 2"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset forward",
+              "expression": "margin - plateLength / 2"
+            }
+          ]
+        },
+        {
+          "name": "Front left hole",
+          "asset": "cylinder",
+          "hole": true,
+          "links": [
+            {
+              "kind": "setting",
+              "key": "Width",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Length",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Height",
+              "expression": "thickness"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset right",
+              "expression": "margin - plateWidth / 2"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset forward",
+              "expression": "plateLength / 2 - margin"
+            }
+          ]
+        },
+        {
+          "name": "Rear right hole",
+          "asset": "cylinder",
+          "hole": true,
+          "links": [
+            {
+              "kind": "setting",
+              "key": "Width",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Length",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Height",
+              "expression": "thickness"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset right",
+              "expression": "plateWidth / 2 - margin"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset forward",
+              "expression": "margin - plateLength / 2"
+            }
+          ]
+        },
+        {
+          "name": "Front right hole",
+          "asset": "cylinder",
+          "hole": true,
+          "links": [
+            {
+              "kind": "setting",
+              "key": "Width",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Length",
+              "expression": "bore"
+            },
+            {
+              "kind": "setting",
+              "key": "Height",
+              "expression": "thickness"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset right",
+              "expression": "plateWidth / 2 - margin"
+            },
+            {
+              "kind": "setting",
+              "key": "Offset forward",
+              "expression": "plateLength / 2 - margin"
+            }
+          ]
+        }
+      ],
+      "expectMm": {
+        "width": 100,
+        "height": 6,
+        "depth": 50
+      },
+      "trials": [
+        {
+          "name": "Larger size",
+          "values": [
+            {
+              "name": "plateWidth",
+              "expression": "140"
+            },
+            {
+              "name": "thickness",
+              "expression": "12"
+            }
+          ],
+          "expectMm": {
+            "width": 140,
+            "height": 12
+          }
+        }
+      ]
+    }
+  ]
+}

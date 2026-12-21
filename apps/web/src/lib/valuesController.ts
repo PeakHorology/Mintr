@@ -1,3 +1,4 @@
+import { linkedChanges, rebuildLinked } from "@/lib/projectValues";
 import { projectShapesFingerprint } from "@/lib/editorHistory";
 import { instantChange, rebuildBody, valuesChangeIsInstant, withDrivenSettings, type RebuildEngine } from "@/lib/parametricRebuild";
 import type { WorkplaneShape } from "@/types/sketchforge";
@@ -55,6 +56,21 @@ function changedFields(current: WorkplaneShape, next: WorkplaneShape): Partial<W
   return changed as Partial<WorkplaneShape>;
 }
 
+/** `next` was made from `before`; put the same change on `now`, which has moved on since. */
+function withLaterChange(now: WorkplaneShape, before: WorkplaneShape, next: WorkplaneShape): WorkplaneShape {
+  const merged = { ...now, ...changedFields(before, next) };
+  const old = before.values ?? [];
+  const wanted = next.values ?? [];
+  // Two sizes typed one after the other change the same list, so keep the rows this change left alone.
+  if (old.length === wanted.length && old.every((value, index) => value.name === wanted[index].name)) {
+    merged.values = (now.values ?? []).map((value) => {
+      const index = wanted.findIndex((entry) => entry.name === value.name);
+      return index < 0 || wanted[index] === old[index] ? value : wanted[index];
+    });
+  }
+  return merged;
+}
+
 function treeHasSteps(shape: WorkplaneShape): boolean {
   return Boolean(shape.features?.length || shape.edgeTreatments?.length || shape.groupedShapes?.some(treeHasSteps));
 }
@@ -77,6 +93,50 @@ export function createValuesController(host: ValuesHost) {
    * Resolves once it is committed, or once it is known it will not be.
    */
   async function apply(nextBody: WorkplaneShape, message: string): Promise<ValuesApplied> {
+    const start = host.shapes();
+    const source = start.find(p => p.id === nextBody.id);
+    if (source && (nextBody.values?.some(v => v.shared) || source.values?.some(v => v.shared))) {
+      if (running) {
+        // An earlier change is still being worked out: put this one on top of what it makes.
+        await running.catch(() => undefined);
+        const now = host.shapes().find(p => p.id === nextBody.id);
+        if (!now) return "missing";
+        return apply(now === source ? nextBody : withLaterChange(now, source, nextBody), message);
+      }
+      if (host.toolBusy()) { host.notice(TOOL_BUSY_NOTICE); return "blocked"; }
+      const mine = ++generation;
+      const units = host.unitMm();
+      const cancelled = () => generation !== mine || host.shapes() !== start || host.unitMm() !== units;
+      const work = async (): Promise<ValuesApplied> => {
+        let held = false;
+        try {
+          const changes = new Map([[nextBody.id,nextBody]]);
+          for (const part of linkedChanges(start,[nextBody])) changes.set(part.id,part);
+          held = [...changes.values()].some(treeHasSteps);
+          if (held) host.holdSession(true);
+          const next = start.slice();
+          for (const [id,part] of changes) {
+            const index = start.findIndex(p => p.id === id);
+            next[index] = await rebuildLinked(start[index],part,host.engine(),units,cancelled);
+          }
+          if (cancelled()) throw Error(SCENE_MOVED_NOTICE);
+          host.commitShapes(next, nextBody.id, changes.size > 1 ? message + " · " + changes.size + " linked parts" : message);
+          host.report(nextBody.id,[]);
+          return "committed";
+        } catch (error) {
+          if (mine !== generation) return "cancelled";
+          const reason = error instanceof Error ? error.message : "Could not update the linked parts";
+          host.notice(reason);
+          host.report(nextBody.id,[reason]);
+          return "dropped";
+        } finally {
+          if (held) host.holdSession(false);
+        }
+      };
+      const task = work();
+      running = task;
+      try { return await task; } finally { if(running === task) running = null; }
+    }
     const mine = (generation += 1);
     const cancelled = () => mine !== generation;
     const current = host.shapes().find((entry) => entry.id === nextBody.id);
@@ -150,7 +210,7 @@ export function createValuesController(host: ValuesHost) {
    */
   function preview(nextBody: WorkplaneShape): boolean {
     const current = host.shapes().find((entry) => entry.id === nextBody.id);
-    if (!current || running || !valuesChangeIsInstant(current)) return false;
+    if (!current || running || current.values?.some(v => v.shared) || !valuesChangeIsInstant(current)) return false;
     host.showShapes(put(withDrivenSettings(nextBody, undefined, host.unitMm())));
     return true;
   }

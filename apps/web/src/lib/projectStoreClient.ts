@@ -310,6 +310,9 @@ function dehydrateHistory(entry: EditorHistoryEntry) {
 // ---------------------------------------------------------------------------------------------
 // Public API.
 
+/** "stale": the store already holds a newer version, saved elsewhere, and kept that one. */
+export type ProjectSaveResult = "saved" | "stale";
+
 type HistoryCheckpointState = {
   checkpointed: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -327,11 +330,11 @@ function checkpointState(projectId: string) {
   return state;
 }
 
-function sendSave(projectId: string, entry: ProjectStoreEntry, withHistory: boolean) {
-  return withWorkerRetry(() => sendSaveOnce(projectId, entry, withHistory));
+function sendSave(projectId: string, entry: ProjectStoreEntry, withHistory: boolean, replace = false) {
+  return withWorkerRetry(() => sendSaveOnce(projectId, entry, withHistory, replace));
 }
 
-async function sendSaveOnce(projectId: string, entry: ProjectStoreEntry, withHistory: boolean) {
+async function sendSaveOnce(projectId: string, entry: ProjectStoreEntry, withHistory: boolean, replace: boolean): Promise<ProjectSaveResult> {
   const batch = createSaveBatch();
   const shapeKeys = new Set<string>();
   const shapes = entry.shapes.map((shape) => dehydrateShape(shape, batch.sink, shapeKeys));
@@ -365,10 +368,11 @@ async function sendSaveOnce(projectId: string, entry: ProjectStoreEntry, withHis
     type: "save",
     projectId,
     revision: entry.revision,
+    ...(replace ? { replace: true } : {}),
     shapes,
     shapeKeys: [...shapeKeys],
     ...(history ? { history, historyIndex: index, historyKeys: [...historyKeys] } : {}),
-    ...(head ? { historyHead: head.entry } : {}),
+    ...(head ? { historyHead: head.entry, historyHeadIndex: index } : {}),
     headKeys: head?.keys ?? [],
   };
 
@@ -382,9 +386,9 @@ async function sendSaveOnce(projectId: string, entry: ProjectStoreEntry, withHis
       unsent.forEach((key) => persistedKeys.delete(key));
       throw error;
     }
-    if (response.type === "saved") return;
+    if (response.type === "saved") return "saved";
     unsent.forEach((key) => persistedKeys.delete(key));
-    if (response.type === "stale") return;
+    if (response.type === "stale") return "stale";
     if (response.type !== "missing") unwrapError(response);
     response.keys.forEach((key) => persistedKeys.delete(key));
     unsent = [...new Set([...unsent, ...response.keys])];
@@ -395,8 +399,9 @@ async function sendSaveOnce(projectId: string, entry: ProjectStoreEntry, withHis
 /**
  * Persist the live scene. Autosaves write shapes plus the history cursor entry and defer the full
  * undo history to a trailing checkpoint; `fullHistory` (document replaced, explicit save) writes it now.
+ * `replace` takes the place of what is stored even when its revision is lower (another device's clock).
  */
-export async function saveStoredProject(projectId: string, entry: ProjectStoreEntry, options?: { fullHistory?: boolean }) {
+export async function saveStoredProject(projectId: string, entry: ProjectStoreEntry, options?: { fullHistory?: boolean; replace?: boolean }): Promise<ProjectSaveResult> {
   const state = checkpointState(projectId);
   state.latest = entry;
   if (state.timer !== null) {
@@ -404,19 +409,43 @@ export async function saveStoredProject(projectId: string, entry: ProjectStoreEn
     state.timer = null;
   }
   if (!state.checkpointed || options?.fullHistory) {
-    await sendSave(projectId, entry, true);
+    const result = await sendSave(projectId, entry, true, options?.replace);
     state.checkpointed = true;
-    return;
+    letGo(state, entry);
+    return result;
   }
-  state.timer = setTimeout(() => {
-    state.timer = null;
-    const latest = state.latest;
-    if (!latest) return;
-    void sendSave(projectId, latest, true).catch(() => {
-      state.checkpointed = false;
-    });
-  }, HISTORY_CHECKPOINT_DELAY_MS);
-  await sendSave(projectId, entry, false);
+  state.timer = setTimeout(() => void writeCheckpoint(projectId, state), HISTORY_CHECKPOINT_DELAY_MS);
+  return sendSave(projectId, entry, false);
+}
+
+/** A saved entry is let go, so a closed design's meshes don't stay in memory for the session. */
+function letGo(state: HistoryCheckpointState, entry: ProjectStoreEntry) {
+  if (state.latest === entry && state.timer === null) state.latest = null;
+}
+
+async function writeCheckpoint(projectId: string, state: HistoryCheckpointState) {
+  if (state.timer !== null) clearTimeout(state.timer);
+  state.timer = null;
+  const latest = state.latest;
+  if (!latest) return;
+  try {
+    await sendSave(projectId, latest, true);
+    letGo(state, latest);
+  } catch {
+    state.checkpointed = false;
+  }
+}
+
+/** Everything handed over for this design, undo history included, is in the store. */
+export function projectIsStored(projectId: string) {
+  const state = checkpointStates.get(projectId);
+  return !state || (state.latest === null && state.timer === null);
+}
+
+/** Writes the undo history that was waiting for a pause, before the design is closed or its file built. */
+export async function flushStoredProjectHistory(projectId: string) {
+  const state = checkpointStates.get(projectId);
+  if (state && state.timer !== null) await writeCheckpoint(projectId, state);
 }
 
 export async function loadStoredProject(projectId: string): Promise<StoredProjectSnapshot | null> {

@@ -5,7 +5,8 @@ import {
   threadlessEdgeTreatmentStandIn,
 } from "@/lib/threadShape";
 import { hasUsableCsgResultMesh } from "@/lib/csgTree";
-import { type Aabb, worldAabb } from "@/lib/shapeBounds";
+import { type Aabb } from "@/lib/shapeBounds";
+import { reachAabb } from "@/lib/shapeReach";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
@@ -45,9 +46,9 @@ function worldHoleCutters(group: WorkplaneShape): WorkplaneShape[] {
  */
 function holesReachOutside(group: WorkplaneShape, outsideSolids: WorkplaneShape[]) {
   if (outsideSolids.length === 0) return false;
-  const outside = outsideSolids.map(worldAabb);
+  const outside = outsideSolids.map(reachAabb);
   return worldHoleCutters(group).some((cutter) => {
-    const box = worldAabb(cutter);
+    const box = reachAabb(cutter);
     return outside.some((solid) => aabbsShareVolume(box, solid));
   });
 }

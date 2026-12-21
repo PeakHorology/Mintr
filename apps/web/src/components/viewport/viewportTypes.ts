@@ -42,6 +42,8 @@ export type ThreeState = {
   keyLight: THREE.DirectionalLight;
   workplaneLayer: THREE.Group;
   shapeLayer: THREE.Group;
+  /** What cast shadows, and where, when the parts were last put in the scene. */
+  shadowCasters?: string;
   helperLayer: THREE.Group;
   modifierLayer: THREE.Group;
   xrayLayer: THREE.Group;

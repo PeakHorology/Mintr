@@ -751,6 +751,8 @@ function ReferenceMark({ node }: { node: SketchReferenceNode }) {
   );
 }
 
+const NO_GUIDES: Array<{ id: string; x1: number; z1: number; x2: number; z2: number }> = [];
+
 export function SketchWorkspace({
   profile,
   referenceShapes,
@@ -810,7 +812,7 @@ export function SketchWorkspace({
   onToolChange,
   onNotice,
   showConstruction = true,
-  constructionGuides = [],
+  constructionGuides = NO_GUIDES,
   onEditSegmentLength,
   onEditCornerAngle,
   onEditCircleRadius,
@@ -1140,6 +1142,29 @@ export function SketchWorkspace({
     return lines;
   }, [gridStep, pan.z, viewDepth]);
 
+  // Kept between pointer moves, so where its lines cross is worked out once and not on every move.
+  const snapProfile = useMemo(() => {
+    const guidePoints = showConstruction ? constructionGuides.flatMap((guide) => [
+      { id: `${guide.id}-a`, x: guide.x1, z: guide.z1 },
+      { id: `${guide.id}-b`, x: guide.x2, z: guide.z2 },
+    ]) : [];
+    const guideSegments = showConstruction ? constructionGuides.map((guide) => ({
+      id: guide.id,
+      startId: `${guide.id}-a`,
+      endId: `${guide.id}-b`,
+      kind: "line" as const,
+      construction: true,
+    })) : [];
+    return {
+      ...profile,
+      points: [...profile.points, ...guidePoints],
+      segments: [
+        ...profile.segments.filter((segment) => showConstruction || !segment.construction),
+        ...guideSegments,
+      ],
+    };
+  }, [constructionGuides, profile, showConstruction]);
+
   const pointFromEvent = (
     event: { clientX: number; clientY: number; shiftKey?: boolean },
     from?: { x: number; z: number } | null,
@@ -1160,25 +1185,6 @@ export function SketchWorkspace({
     }
     const anchorPoint = activePointId ? profile.points.find((point) => point.id === activePointId) : null;
     const anchor = from ?? (anchorPoint ? { x: anchorPoint.x, z: anchorPoint.z } : null);
-    const guidePoints = showConstruction ? constructionGuides.flatMap((guide) => [
-      { id: `${guide.id}-a`, x: guide.x1, z: guide.z1 },
-      { id: `${guide.id}-b`, x: guide.x2, z: guide.z2 },
-    ]) : [];
-    const guideSegments = showConstruction ? constructionGuides.map((guide) => ({
-      id: guide.id,
-      startId: `${guide.id}-a`,
-      endId: `${guide.id}-b`,
-      kind: "line" as const,
-      construction: true,
-    })) : [];
-    const snapProfile = {
-      ...profile,
-      points: [...profile.points, ...guidePoints],
-      segments: [
-        ...profile.segments.filter((segment) => showConstruction || !segment.construction),
-        ...guideSegments,
-      ],
-    };
     const plane = profile.sketchPlane ?? defaultSketchPlane();
     const centers = sketchCenterSnapPoints(referenceShapes, plane).map((point) => (
       isDefaultSketchPlane(plane) ? { x: point.x, z: -point.z } : point

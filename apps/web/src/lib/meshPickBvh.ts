@@ -97,32 +97,79 @@ function boundsOf(data: TriangleSoup, order: Uint32Array, start: number, end: nu
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
+/**
+ * Reorder `order[low..high]` so the entry at `nth` is the one a sort by `key` would put there,
+ * everything before it has a key no larger and everything after no smaller (quickselect).
+ */
+export function selectNth(order: Uint32Array, key: Float64Array, low: number, high: number, nth: number) {
+  let left = low;
+  let right = high;
+  while (right > left) {
+    // Median of three keeps sorted or mirrored input from going quadratic.
+    const middle = (left + right) >>> 1;
+    if (key[order[middle]] < key[order[left]]) swap(order, middle, left);
+    if (key[order[right]] < key[order[left]]) swap(order, right, left);
+    if (key[order[right]] < key[order[middle]]) swap(order, right, middle);
+    const pivot = key[order[middle]];
+    let i = left;
+    let j = right;
+    while (i <= j) {
+      while (key[order[i]] < pivot) i += 1;
+      while (key[order[j]] > pivot) j -= 1;
+      if (i <= j) {
+        swap(order, i, j);
+        i += 1;
+        j -= 1;
+      }
+    }
+    if (nth <= j) right = j;
+    else if (nth >= i) left = i;
+    else return;
+  }
+}
+
+function swap(order: Uint32Array, a: number, b: number) {
+  const held = order[a];
+  order[a] = order[b];
+  order[b] = held;
+}
+
+type PickBvhRange = { start: number; end: number; attach: (node: PickBvhNode) => void };
+
+/** Makes one node, and lists its halves as still to do. */
 function splitRange(
   data: TriangleSoup,
   order: Uint32Array,
   centroids: [Float64Array, Float64Array, Float64Array],
-  start: number,
-  end: number,
-): PickBvhNode {
+  { start, end, attach }: PickBvhRange,
+  todo: PickBvhRange[],
+) {
   const bounds = boundsOf(data, order, start, end);
-  if (end - start <= LEAF_SIZE) return { ...bounds, start, end };
+  const node: PickBvhNode = { ...bounds, start, end, left: undefined, right: undefined };
+  attach(node);
+  if (end - start <= LEAF_SIZE) return;
   const spanX = bounds.maxX - bounds.minX;
   const spanY = bounds.maxY - bounds.minY;
   const spanZ = bounds.maxZ - bounds.minZ;
   const axis = spanX >= spanY && spanX >= spanZ ? 0 : spanY >= spanZ ? 1 : 2;
   const key = centroids[axis];
-  order.subarray(start, end).sort((left, right) => key[left] - key[right]);
   const mid = start + Math.max(1, Math.floor((end - start) / 2));
-  return {
-    ...bounds,
-    start,
-    end,
-    left: splitRange(data, order, centroids, start, mid),
-    right: splitRange(data, order, centroids, mid, end),
-  };
+  // Only the halves matter, not their order: a full sort at every level took over two seconds
+  // the first time a million-triangle scan was clicked.
+  selectNth(order, key, start, end - 1, mid);
+  todo.push({ start: mid, end, attach: (right) => { node.right = right; } });
+  todo.push({ start, end: mid, attach: (left) => { node.left = left; } });
 }
 
 export function buildPickBvh(source: TriangleSource): PickBvh | null {
+  return startPickBvh(source)?.run() ?? null;
+}
+
+/**
+ * Builds the index a bit at a time, so a big scan can be got ready in the background. `run` stops
+ * when `pause` says so and returns null until the index is complete.
+ */
+export function startPickBvh(source: TriangleSource): { run: (pause?: () => boolean) => PickBvh | null } | null {
   const data = triangleSoupOf(source);
   const count = triangleCount(data);
   if (count === 0) return null;
@@ -137,7 +184,17 @@ export function buildPickBvh(source: TriangleSource): PickBvh | null {
     cy[index] = (data[at + 1] + data[at + 4] + data[at + 7]) / 3;
     cz[index] = (data[at + 2] + data[at + 5] + data[at + 8]) / 3;
   }
-  return { data, order, root: splitRange(data, order, [cx, cy, cz], 0, count) };
+  let root: PickBvhNode | null = null;
+  const todo: PickBvhRange[] = [{ start: 0, end: count, attach: (node) => { root = node; } }];
+  return {
+    run: (pause) => {
+      for (let range = todo.pop(); range; range = todo.pop()) {
+        splitRange(data, order, [cx, cy, cz], range, todo);
+        if (todo.length > 0 && pause?.()) return null;
+      }
+      return { data, order, root: root! };
+    },
+  };
 }
 
 function rayHitsBox(

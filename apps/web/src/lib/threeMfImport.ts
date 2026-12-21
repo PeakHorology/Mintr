@@ -1,21 +1,11 @@
 import * as THREE from "three";
 import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { strFromU8, unzipSync } from "fflate";
-import { importedShapeFrom3mfPackage } from "@/lib/threeMfPackage";
+import { importedShapeFrom3mfPackage, readUnitScale } from "@/lib/threeMfPackage";
 import { importedShapeFromTriangleSoup } from "@/lib/stlImport";
 import type { WorkplaneShape } from "@/types/sketchforge";
 
 const threeMfLoader = new ThreeMFLoader();
-
-/** Millimetres per unit for each 3MF model unit (3MF Core Specification, `unit` attribute). */
-const THREE_MF_UNIT_SCALE: Record<string, number> = {
-  micron: 0.001,
-  millimeter: 1,
-  centimeter: 10,
-  inch: 25.4,
-  foot: 304.8,
-  meter: 1000,
-};
 
 /**
  * Millimetres per unit for a 3MF package, defaulting to 1 (the spec's own default).
@@ -36,9 +26,7 @@ export function read3mfUnitScale(buffer: ArrayBuffer): number {
       return 1;
     }
     // The root <model> element opens the document, so its attributes are in the first bytes.
-    const header = strFromU8(entries[modelPath].subarray(0, 8192));
-    const unit = /<model[^>]*\bunit\s*=\s*"([^"]+)"/i.exec(header)?.[1]?.toLowerCase();
-    return (unit ? THREE_MF_UNIT_SCALE[unit] : undefined) ?? 1;
+    return readUnitScale(strFromU8(entries[modelPath].subarray(0, 8192)));
   } catch {
     return 1;
   }

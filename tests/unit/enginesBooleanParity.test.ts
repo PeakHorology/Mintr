@@ -78,6 +78,12 @@ const gear = (form: "spur" | "ring", extra: object) => box("gear", 3, -2, {
 } as Partial<WorkplaneShape>);
 
 const CASES: Record<string, WorkplaneShape[]> = {
+  "a six-sided cylinder": [box("hex", 2, 3, { kind: "cylinder", sides: 6, width: 20, depth: 20, height: 12, rotation: 20 })],
+  "a stretched five-sided cylinder": [box("five", 0, 0, { kind: "cylinder", sides: 5, width: 24, depth: 14, height: 12 })],
+  "a five-sided cone": [box("cone5", 1, 2, { kind: "cone", sides: 5, width: 20, depth: 20, height: 15, baseRadius: 10, topRadius: 0, rotation: 15 })],
+  "a cone cut short with six sides": [box("cone6", 0, 0, { kind: "cone", sides: 6, width: 20, depth: 14, height: 15, baseRadius: 10, topRadius: 4 })],
+  "a cone on its tip with six sides": [box("cone6up", 0, 0, { kind: "cone", sides: 6, width: 20, depth: 20, height: 15, baseRadius: 0, topRadius: 10 })],
+  "a tie with a hidden part": [group("tie", [box("left", -10, 0), box("right", 10, 0, { hidden: true })], { csg: { op: "assemble" } })],
   "a round sphere": [box("ball", 2, 3, { kind: "sphere", width: 18, depth: 18, height: 18, elevation: 4 })],
   "a stretched sphere": [box("egg", 0, 0, { kind: "sphere", width: 18, depth: 12, height: 24 })],
   "a half sphere": [box("dome", 0, 0, { kind: "halfSphere", width: 20, depth: 20, height: 10 })],

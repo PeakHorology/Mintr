@@ -679,6 +679,13 @@ function offsetMixedPath(
     current.end = join;
     next.start = join;
   }
+  // A straight side that now runs backwards has been swallowed: there is no such outline.
+  const swallowed = path.closed && pieces.some((piece, index) => {
+    if (piece.kind !== "line") return false;
+    const { from, to } = path.steps[index];
+    return (piece.end.x - piece.start.x) * (to.x - from.x) + (piece.end.z - piece.start.z) * (to.z - from.z) <= 1e-9;
+  });
+  if (swallowed) return null;
   const geometry = piecesToGeometry(pieces, path.closed);
   const preview = previewRing(geometryPreview(geometry));
   if (!preview) return null;
@@ -857,8 +864,107 @@ function outwardDistance(
   return distance;
 }
 
-function offsetClosedRing(points: Array<{ x: number; z: number }>, distance: number): Array<{ x: number; z: number }> | null {
+type RingPoint = { x: number; z: number };
+
+/**
+ * The outline moved in or out by a distance, or null when that leaves nothing. Sides that shrink to
+ * nothing on the way are left out; moving them on past each other turned the outline inside out.
+ */
+function offsetClosedRing(points: RingPoint[], distance: number): RingPoint[] | null {
   if (points.length < 3 || !(Math.abs(distance) > 1e-6)) return null;
+  let ring = points;
+  let moved = moveRing(ring, distance);
+  let left = distance;
+  while (moved) {
+    const at = shrunkAwaySide(ring, left);
+    if (!at) break;
+    // Go as far as the first side that disappears, drop it, and go on from there.
+    const step = left * at.share;
+    const partway = Math.abs(step) > 1e-9 ? moveRing(ring, step) : ring;
+    if (!partway || partway.length !== ring.length) return null;
+    const shorter = withoutShortSides(partway);
+    // Every round has to lose a side, or it would go on for ever.
+    if (shorter.length >= ring.length) return null;
+    ring = shorter;
+    left -= step;
+    if (ring.length < 3) return null;
+    moved = Math.abs(left) > 1e-9 ? moveRing(ring, left) : ring;
+  }
+  if (!moved || ringIsCcw(moved) !== ringIsCcw(points)) return null;
+  return ringClearsOutline(moved, points, Math.abs(distance)) ? moved : null;
+}
+
+/** The first side to shrink to nothing within this distance, as a share of the way there. */
+function shrunkAwaySide(ring: RingPoint[], distance: number): { share: number } | null {
+  const probe = moveRing(ring, distance);
+  if (!probe || probe.length !== ring.length) return null;
+  let share = Infinity;
+  for (let index = 0; index < ring.length; index += 1) {
+    const next = (index + 1) % ring.length;
+    const ax = ring[next].x - ring[index].x;
+    const az = ring[next].z - ring[index].z;
+    const length = Math.hypot(ax, az);
+    if (length < 1e-9) continue;
+    // Sides keep their direction, so the length left changes evenly on the way.
+    const after = ((probe[next].x - probe[index].x) * ax + (probe[next].z - probe[index].z) * az) / length;
+    if (after <= 1e-7) share = Math.min(share, length / (length - after));
+  }
+  return share <= 1 ? { share } : null;
+}
+
+function withoutShortSides(ring: RingPoint[]) {
+  const kept = ring.filter((point, index) => {
+    const next = ring[(index + 1) % ring.length];
+    return Math.hypot(next.x - point.x, next.z - point.z) > 1e-6;
+  });
+  // Points left in the middle of a straight side, or a side folded back on itself, are not corners.
+  return kept.filter((point, index) => {
+    const before = kept[(index + kept.length - 1) % kept.length];
+    const next = kept[(index + 1) % kept.length];
+    const ax = point.x - before.x;
+    const az = point.z - before.z;
+    const bx = next.x - point.x;
+    const bz = next.z - point.z;
+    return Math.abs(ax * bz - az * bx) > 1e-7 * Math.hypot(ax, az) * Math.hypot(bx, bz);
+  });
+}
+
+function distanceToSide(point: RingPoint, a: RingPoint, b: RingPoint) {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const length2 = dx * dx + dz * dz;
+  const t = length2 > 0 ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.z - a.z) * dz) / length2)) : 0;
+  return Math.hypot(point.x - a.x - dx * t, point.z - a.z - dz * t);
+}
+
+function sidesCross(a: RingPoint, b: RingPoint, c: RingPoint, d: RingPoint) {
+  const side = (p: RingPoint, q: RingPoint, r: RingPoint) => (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+
+/** Nothing of a true offset is nearer the old outline than the distance asked for, and it never crosses itself. */
+function ringClearsOutline(moved: RingPoint[], outline: RingPoint[], distance: number) {
+  const slack = Math.max(1e-5, distance * 1e-5);
+  for (const point of moved) {
+    for (let index = 0; index < outline.length; index += 1) {
+      if (distanceToSide(point, outline[index], outline[(index + 1) % outline.length]) < distance - slack) return false;
+    }
+  }
+  for (let i = 0; i < moved.length; i += 1) {
+    const a = moved[i];
+    const b = moved[(i + 1) % moved.length];
+    for (let j = i + 2; j < moved.length; j += 1) {
+      if (i === 0 && j === moved.length - 1) continue;
+      const c = moved[j];
+      const d = moved[(j + 1) % moved.length];
+      if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)) continue;
+      if (sidesCross(a, b, c, d)) return false;
+    }
+  }
+  return true;
+}
+
+function moveRing(points: RingPoint[], distance: number): RingPoint[] | null {
   const ccw = ringIsCcw(points);
   const normals = points.map((point, index) => outwardEdgeNormal(point, points[(index + 1) % points.length], ccw));
   const offset: Array<{ x: number; z: number }> = [];

@@ -4,7 +4,7 @@ import type { CadModifierPrimitivePart } from "@/lib/cadModifierTypes";
 import { gearPlanLoops, normalizeGearSpec, rackPlanLoop } from "@/lib/gearProfile";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
 import { NATIVE_EXACT_KINDS } from "@/lib/shapeBrep";
-import { shapeYawDegrees } from "@/lib/shapeBounds";
+import { flatSideCount, shapeYawDegrees } from "@/lib/shapeBounds";
 import { coneBaseRadius, coneMaxRadius, coneTopRadius, mirrorSign, preservesEdgeTreatmentSize, resizedImportedCoordinates, shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 
 export type BakedCadMetadataFrame = {
@@ -100,6 +100,12 @@ export function cadModifierPrimitiveForAnalyticCylinder(shape: WorkplaneShape): 
   if (!allFinitePositive([width, depth, height])) {
     return null;
   }
+  const flatSides = flatSideCount(shape);
+  if (flatSides) {
+    const turned = analyticPrimitiveTransform(shape, height, shape.rotation ?? 0);
+    return { kind: "polygon", sides: flatSides, width, depth, height, transform: isIdentityCadTransform(turned) ? undefined : turned };
+  }
+
   const elliptical = Math.abs(width - depth) >= 1e-4;
   // Circular cylinders are invariant about yaw; an ellipse has to keep it.
   const transform = analyticPrimitiveTransform(shape, height, elliptical ? (shape.rotation ?? 0) : 0);
@@ -252,7 +258,8 @@ export function cadModifierPrimitiveForExactKind(shape: WorkplaneShape): CadModi
 }
 
 export function cadModifierPrimitiveForAnalyticCone(shape: WorkplaneShape): CadModifierPrimitivePart | null {
-  if (shape.kind !== "cone" || shape.groupedShapes?.length || shape.cadBrep || shape.importedMesh) {
+  // A cone with a few flat sides has no primitive of its own; its flat mesh is already exact.
+  if (shape.kind !== "cone" || flatSideCount(shape) || shape.groupedShapes?.length || shape.cadBrep || shape.importedMesh) {
     return null;
   }
 

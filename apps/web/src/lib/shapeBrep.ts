@@ -6,6 +6,7 @@ import { buildRecipeSolid } from "@/lib/recipeBrep";
 import { roofAnglesFromProfile } from "@/lib/roofGeometry";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import { reshapeFor, shapeIsPlainUpright } from "@/lib/shapeReshape";
+import { flatSideCount } from "@/lib/shapeBounds";
 import type { Brep, BrepSolid } from "@/lib/brepKernel";
 
 const SIZE_EPS = 0.0005;
@@ -135,7 +136,9 @@ export function buildNativeShapeSolid(brep: Brep, shape: WorkplaneShape): ShapeB
       case "box":
         return buildBox(brep, shape, width, height, depth);
       case "cylinder":
-        return buildCylinder(brep, width, height, depth);
+        return flatSideCount(shape)
+          ? buildPolygon(brep, { ...shape, sides: flatSideCount(shape) ?? undefined }, width, height, depth)
+          : buildCylinder(brep, width, height, depth);
       case "sphere":
         return buildSphere(brep, width, height, depth);
       case "cone":
@@ -221,6 +224,8 @@ function buildCone(
   const baseRadius = Math.max(SIZE_EPS, shape.baseRadius ?? width / 2);
   const topRadius = Math.max(0, shape.topRadius ?? 0);
   const maxR = Math.max(baseRadius, topRadius, SIZE_EPS);
+  const flatSides = flatSideCount(shape);
+  if (flatSides) return buildFlatSidedCone(brep, flatSides, baseRadius / maxR, topRadius / maxR, width, height, depth);
   let solid: BrepSolid = nearlyEqual(baseRadius, topRadius)
     ? brep.cylinder(baseRadius, height, { axis: [0, 1, 0], centered: true })
     : brep.cone(baseRadius, topRadius, height, { axis: [0, 1, 0], centered: true });
@@ -238,6 +243,39 @@ function buildCone(
     solid = scaled.value as unknown as BrepSolid;
   }
   return { solid };
+}
+
+/** A cone given a few flat sides: its two outlines (or a point) joined with flat faces. */
+function buildFlatSidedCone(
+  brep: Brep,
+  sides: number,
+  baseScale: number,
+  topScale: number,
+  width: number,
+  height: number,
+  depth: number,
+): ShapeBrepBuild {
+  const outline = (scale: number, y: number) => {
+    const sketch = brep.sketchPolysides(scale, sides, 0, { plane: xzPlane(brep, [0, y, 0]) as never });
+    return brep.sketchWires(sketch as never) as never;
+  };
+  const wires = [
+    ...(baseScale > 1e-3 ? [outline(baseScale, 0)] : []),
+    ...(topScale > 1e-3 ? [outline(topScale, height)] : []),
+  ];
+  const lofted = brep.loft(wires, {
+    ruled: true,
+    ...(baseScale > 1e-3 ? {} : { startPoint: [0, 0, 0] as [number, number, number] }),
+    ...(topScale > 1e-3 ? {} : { endPoint: [0, height, 0] as [number, number, number] }),
+  });
+  if (!lofted.ok) return { skip: `flat-sided cone failed: ${String(lofted.error.message ?? lofted.error)}` };
+  const solid = centerOnY(brep, faceFirstCornerForward(brep, lofted.value as unknown as BrepSolid), height);
+  const scaled = brep.applyMatrix(solid, {
+    linear: [width / 2, 0, 0, 0, 1, 0, 0, 0, depth / 2],
+    translation: [0, 0, 0],
+  });
+  if (!scaled.ok) return { skip: `cone footprint scale failed: ${String(scaled.error.message ?? scaled.error)}` };
+  return { solid: scaled.value as unknown as BrepSolid };
 }
 
 function buildPyramid(

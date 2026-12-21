@@ -34,10 +34,12 @@ import {
 import { SKETCH_EXTRUDE_PREVIEW_ID, WorkplaneViewport } from "./WorkplaneViewport";
 import {
   canTextureShape,
-  ensureSurfaceTextures,
+  holdSurfaceTextures,
   printMeshForShape,
   setSurfaceTextureScene,
   surfaceTexturesReady,
+  withHeldTextures,
+  type HeldTextures,
   textureFaceOf,
   centredStamp,
   pointOnStamp,
@@ -253,6 +255,9 @@ import { splitPiecesCutSideDown } from "@/lib/splitLayFlat";
 import { keepPartAfterSketchFinish, rebuildSketchedShape } from "@/lib/sketchRebuild";
 import { PRO_SKETCH_RULES_NOTE, sketchRulesMovedDrawing } from "@/lib/proContent";
 import { editorRebuildEngine, replayStepsOnPart } from "@/lib/parametricRebuild";
+import { largestUpFace, parseEdgeQuery, resolveEdgeQuery } from "@/lib/edgeQuery";
+import { draftFaces, renderDraft } from "@/lib/renderDraft";
+import { createModelDrafts } from "@/lib/modelDrafts";
 import { createValuesController, delegatingValuesHost, type ValuesHost } from "@/lib/valuesController";
 import { buildGeneratedShape } from "@/lib/generatedShapes";
 import { withExactGeneratedShape } from "@/lib/generatedExact";
@@ -311,7 +316,7 @@ import {
 } from "@/lib/editorEdgeTreatments";
 import { cloneAsGroupChild, groupedShape } from "@/lib/editorGroup";
 import { useSmoothEdit } from "@/components/workplane/useSmoothEdit";
-import { toStl } from "@/lib/stlExport";
+import { toStlForShapes } from "@/lib/stlExport";
 import {
   type Cuboid,
   type MeshData,
@@ -460,7 +465,7 @@ import { applyGuideDraft, readGuideAuthor, readGuideDraft, shrinkPicture, writeG
 import { buildPeakcadDocument, packMintrGuideText, serializeMintrGuide } from "@/lib/peakcadDocument";
 import { designFontLibrary } from "@/lib/customFontStore";
 import { crystalReach, CUT_FILE_STYLES, isCrystalDesign, isLaserDesign, laserMachineName, loadMachineChoice, machineHasLaser, materialById, materialLabel, sheetThickness, type DesignKind } from "@/lib/laserMachine";
-import { buildCutLayout, cutLayoutDxf, cutLayoutSvg, footprintOutline, lengthLabel } from "@/lib/laser/cutFile";
+import { buildCutLayout, closedGapNotice, cutLayoutDxf, cutLayoutSvg, footprintOutline, lengthLabel } from "@/lib/laser/cutFile";
 import { nestOutlines, overlappingGroups, placePoint } from "@/lib/laser/shapeNest";
 import { fitTestKerfs, fitTestLayout } from "@/lib/laser/fitTest";
 import { detectLaserApps, laserAppFor, openInLaserApp, type LaserApp } from "@/lib/laser/laserAppHandoff";
@@ -477,6 +482,7 @@ import { flatParts } from "@/lib/laser/flatParts";
 import { centreShapesAt, laserBatches, makeLaserParts, pendingLaserShapes, sendableShapes, sheetPartFromLoops, shapesCentre, sourcesForUpdate } from "@/lib/laser/sendToLaser";
 import { SendToLaserDialog, type SendToLaserChoice } from "@/components/workplane/SendToLaserDialog";
 import type { SettingsSectionId } from "@/lib/settingGuides";
+import { designHasLostParts, fillLostParts } from "@/lib/projectMeshBlobs";
 import { EMPTY_GUIDE_LOG, compactGuideForFile, syncGuideLog, type GuideLog } from "@/lib/guideLog";
 import { loadGuideLog, saveGuideLogSoon } from "@/lib/guideLogStore";
 import { revealPeakcadFile, saveGuideTextAs } from "@/lib/peakcadFile";
@@ -1153,6 +1159,19 @@ function toObj(meshes: MeshData[]) {
 
 
 
+/** A step whose stored mesh is gone, made whole from the design or another step. Null unless it is exactly the step that was recorded. */
+function wholeHistoryShapes(entry: EditorHistoryEntry, shapes: WorkplaneShape[], live: WorkplaneShape[], history: readonly EditorHistoryEntry[]) {
+  const recorded = entry.fingerprint.replace(/#kind:.*$/, "");
+  let filled = shapes;
+  for (const good of [live, ...history.filter((step) => step !== entry).map((step) => expandHistoryShapes(step.shapes, step.meshVault))]) {
+    const next = fillLostParts(shapes, good);
+    if (!designHasLostParts(next) && projectShapesFingerprint(next.map(canonicalizeShape)) === recorded) return next;
+    filled = fillLostParts(filled, good);
+    if (!designHasLostParts(filled)) break;
+  }
+  return !designHasLostParts(filled) && projectShapesFingerprint(filled.map(canonicalizeShape)) === recorded ? filled : null;
+}
+
 /** Restore mesh caches stripped from compact history snapshots. */
 async function remeshDirtyHistoryShapes(shapes: WorkplaneShape[]): Promise<{ shapes: WorkplaneShape[]; failedNames: string[] }> {
   if (!shapes.some(historyShapeNeedsRemesh)) {
@@ -1198,6 +1217,11 @@ async function remeshDirtyHistoryShapes(shapes: WorkplaneShape[]): Promise<{ sha
     }
   }
   return { shapes: next, failedNames };
+}
+
+/** A texture that would not build is never left out quietly: the part would print plain. */
+function textureFailureNotice(names: readonly string[]) {
+  return `Could not build the texture on ${names.slice(0, 3).join(", ")}${names.length > 3 ? " and others" : ""}, so nothing was exported. Try again, or take the texture off to export it plain.`;
 }
 
 function faceApplyNotice(separate: boolean, drafts: readonly FaceDraft[]) {
@@ -1556,7 +1580,7 @@ export function SketchForgeEditor({
   const [blueprintExportOpen, setBlueprintExportOpen] = useState(false);
   const [alignMode, setAlignMode] = useState(false);
   const [faceSnap, setFaceSnap] = useState<{ source: { shapeId: string; point: [number, number, number]; normal: [number, number, number] } | null } | null>(null);
-  const [modelPrompt, setModelPrompt] = useState<{ clientName: string; label: string } | null>(null);
+  const [modelPrompt, setModelPrompt] = useState<{ clientName: string; label: string; draftOnly: boolean; applying?:unknown } | null>(null);
   const [modelConnected, setModelConnected] = useState(false);
   const [modelAction, setModelAction] = useState("");
   const modelConsentSettleRef = useRef<((choice: "once" | "project" | "deny") => void) | null>(null);
@@ -2055,7 +2079,7 @@ export function SketchForgeEditor({
         setEdgeModifier((current) => {
           if (!current) return current;
           // A recorded step finds its edges the way a rebuild does; an older recipe matches by fingerprint.
-          const fromStep = current.editStep ? edgesForStep(current.editStep, { edges: message.edges, planarFaces: [] }) : null;
+          const fromStep = current.editStep ? edgesForStep(current.editStep, { edges: message.edges, planarFaces: message.planarFaces ?? [] }) : null;
           const rematched = fromStep
             ?? (current.editRecipe
               ? matchRecipeEdgeIds(current.editRecipe, message.edges, current.sharpAngle)
@@ -3001,11 +3025,14 @@ export function SketchForgeEditor({
       }
       const canonicalNext = nextShapes.map(canonicalizeShape);
       const serialized = projectShapesFingerprint(canonicalNext);
-      if (lastProjectShapesSyncRef.current === serialized) {
-        return;
-      }
+      // Whatever was waiting to be saved is out of date now, also when this puts things back as
+      // they were last saved: an edit undone at once used to be saved after its undo.
       if (projectSyncTimerRef.current !== null) {
         window.clearTimeout(projectSyncTimerRef.current);
+        projectSyncTimerRef.current = null;
+      }
+      if (lastProjectShapesSyncRef.current === serialized) {
+        return;
       }
       projectSyncTimerRef.current = window.setTimeout(() => {
         lastProjectShapesSyncRef.current = serialized;
@@ -3107,9 +3134,9 @@ export function SketchForgeEditor({
     if (projectInteractionActive || !pendingProjectShapesRef.current) {
       return;
     }
-    const pendingShapes = pendingProjectShapesRef.current;
     pendingProjectShapesRef.current = null;
-    const timer = window.setTimeout(() => syncProjectShapes(pendingShapes), 180);
+    // The parts as they are by then: an Undo right after the drag must not be saved over.
+    const timer = window.setTimeout(() => syncProjectShapes(shapesRef.current), 180);
     return () => window.clearTimeout(timer);
   }, [projectInteractionActive, syncProjectShapes]);
 
@@ -4999,6 +5026,8 @@ export function SketchForgeEditor({
     [commitSketchProfile, selectWholeClosedShape, sketchActivePointId, sketchDoc.entities, sketchDoc.settings.constructionMode, sketchProfile, sketchTool],
   );
 
+  const sketchGuideLines = useMemo(() => constructionGuideLines(sketchDoc, sketchProfile), [sketchDoc, sketchProfile]);
+
   const appendSketchGeometry = useCallback(
     (geometry: Pick<SketchProfile, "points" | "segments"> | null, emptyMessage: string, successMessage: string, selectAfter = true) => {
       if (!geometry) {
@@ -5142,7 +5171,7 @@ export function SketchForgeEditor({
       if (offset?.closed) setOffsetRing(null);
       appendSketchGeometry(
         withOwnRegion(offset?.geometry ?? null),
-        "Offset distance is too small",
+        "That offset does not fit. Try a smaller distance",
         offset?.closed ? "Offset outline added" : "Offset line added",
         false,
       );
@@ -5188,7 +5217,7 @@ export function SketchForgeEditor({
     const offset = offsetTargetHit(sketchProfile, offsetRing, signed);
     setOffsetRing(null);
     setSketchTool("select");
-    appendSketchGeometry(withOwnRegion(offset?.geometry ?? null), "Offset distance is too small", "Offset outline added", false);
+    appendSketchGeometry(withOwnRegion(offset?.geometry ?? null), signed < 0 ? "There is no room for an offset that far. Try a smaller distance" : "That offset does not fit this outline. Try a smaller distance", "Offset outline added", false);
   }, [appendSketchGeometry, offsetOutward, offsetRing, offsetText, sketchProfile]);
 
   const offsetGhost = useMemo(() => {
@@ -7084,6 +7113,15 @@ export function SketchForgeEditor({
   const restoreHistoryEntry = useCallback(async (nextIndex: number, label: string, modifierCancelled: boolean) => {
     const entry = historyRef.current[nextIndex];
     let nextShapes = expandHistoryShapes(entry?.shapes ?? [], entry?.meshVault).map(canonicalizeShape);
+    if (entry && designHasLostParts(nextShapes)) {
+      const whole = wholeHistoryShapes(entry, nextShapes, shapesRef.current, historyRef.current);
+      // Swapping a good design for one with a part missing would also save it that way.
+      if (!whole && !designHasLostParts(shapesRef.current)) {
+        setNotice("That step can’t be opened because part of it is missing on this computer. Your design is unchanged");
+        return;
+      }
+      nextShapes = whole ?? nextShapes;
+    }
     let remeshWarn = "";
     if (nextShapes.some(historyShapeNeedsRemesh)) {
       const remeshGen = remeshGenerationRef.current + 1;
@@ -8552,7 +8590,11 @@ export function SketchForgeEditor({
     const preserveEdgeSize = typeof params.preserveEdgeSize === "boolean" ? params.preserveEdgeSize : shape.edgeResizeMode === "preserve";
     const { response, sourceParts } = await prepareCadModifierForMcp(shape, sharpAngle);
     const selectableIds = response.edges.filter((edge) => selectableCadModifierEdge(edge, sharpAngle)).map((edge) => edge.id);
-    const requestedIds = mcpNumberArray(params.edgeIds);
+    const query = params.query === undefined ? undefined : parseEdgeQuery(params.query);
+    if (query && (params.edgeIds !== undefined || params.allEdges)) throw Error("Use a query or edge IDs, not both.");
+    const matches = query && resolveEdgeQuery(query, response.edges, response.edges.filter(e => selectableCadModifierEdge(e, sharpAngle)), response.planarFaces ?? []);
+    if (query && !matches) throw Error("The requested edges did not match uniquely. Inspect the current part again.");
+    const requestedIds = matches ?? mcpNumberArray(params.edgeIds);
     const selectedEdgeIds = params.edgeIds === "all" || params.allEdges === true ? selectableIds : requestedIds.filter((edgeId) => selectableIds.includes(edgeId));
     const missingIds = requestedIds.filter((edgeId) => !selectableIds.includes(edgeId));
     if (selectedEdgeIds.length === 0) {
@@ -8603,7 +8645,8 @@ export function SketchForgeEditor({
       edgeCount: selectedEdgeIds.length,
       edgeIds: selectedEdgeIds,
       edgeFingerprints: fingerprintsForEdgeIds(response.edges, selectedEdgeIds),
-      allEdges: params.edgeIds === "all" || params.allEdges === true || selectedEdgeIds.length === selectableIds.length,
+      ...(query ? { query } : {}),
+      allEdges: !query && (params.edgeIds === "all" || params.allEdges === true || selectedEdgeIds.length === selectableIds.length),
       sharpAngle,
       quality,
       ...(kind === "chamfer" ? { chamferAngle } : {}),
@@ -10505,6 +10548,9 @@ export function SketchForgeEditor({
     };
   }, [snapGrid]);
 
+  const [draftView,setDraftView] = useState<{token:unknown; image:ReturnType<typeof renderDraft>; parts:WorkplaneShape[]; scene:WorkplaneShape[]; summary:string} | null>(null);
+  useEffect(()=>{ setDraftView(v=>v && v.scene!==shapes ? null : v); },[shapes]);
+  const modelDrafts = useMemo(() => createModelDrafts(), []);
   const executeMcpCommand = useCallback(async (command: SketchForgeMcpCommand): Promise<unknown> => {
     const params = command.params ?? {};
     const currentShapes = () => shapesRef.current;
@@ -10512,6 +10558,25 @@ export function SketchForgeEditor({
 
     try {
       lastMcpErrorRef.current = null;
+      if (command.action === "preview_model_draft" || command.action === "inspect_model" || command.action === "draft_model" ||
+          command.action === "apply_model_draft" || command.action === "discard_model_draft") {
+        const host = valuesHostRef.current;
+        if (!host) throw new Error("Wait for the editor to finish opening.");
+        if(command.action!=="inspect_model") setDraftView(null);
+        return await modelDrafts(command.action, params, {
+          show:(parts,face,summary)=>{
+            const image=renderDraft(parts,face);
+            setDraftView({token:params.token,image,parts,scene:currentShapes(),summary});
+            return image;
+          },
+          ...host,
+          project: () => projectInfoRef.current.projectId,
+          pro: () => Boolean(workspaceSettingsRef.current.peakcadPro),
+          laser: () => isLaserDesign(workspaceSettingsRef.current),
+          toolBusy: () => host.toolBusy() || valuesController.isRunning() || sketchExtrudeBusyRef.current ||
+            sketchActiveRef.current || historyBrowseRef.current !== null || Boolean(edgeModifierRef.current),
+        }, command.clientName ?? "");
+      }
       if (command.action === "get_scene") {
         return mcpSceneSnapshot(params.includeRawShapes === true);
       }
@@ -11069,18 +11134,18 @@ export function SketchForgeEditor({
         if (source.length === 0) throw new Error("Nothing to export");
         const fileName = projectExportFileName(projectInfoRef.current.projectName, format);
         // Files leave at full smoothness, whatever the view is set to draw.
+        const textures = await holdSurfaceTextures(source);
+        if (textures.failed.length > 0) throw new Error(textureFailureNotice(textures.failed));
         if (format === "3mf") {
-          await ensureSurfaceTextures(source);
-          const exported = withDisplayQuality("smooth", () => to3mfForShapes(source));
+          const exported = withHeldTextures(textures, () => withDisplayQuality("smooth", () => to3mfForShapes(source)));
           await downloadBlobFile(fileName, exported.bytes, "model/3mf");
           return { fileName, format, count: source.length };
         }
-        await ensureSurfaceTextures(source);
-        const meshes = withDisplayQuality("smooth", () => source.map(printMeshForShape));
         if (format === "obj") {
+          const meshes = withHeldTextures(textures, () => withDisplayQuality("smooth", () => source.map(printMeshForShape)));
           await downloadTextFile(fileName, toObj(meshes), "text/plain");
         } else {
-          await downloadBlobFile(fileName, toStl(meshes), "model/stl");
+          await downloadBlobFile(fileName, withHeldTextures(textures, () => withDisplayQuality("smooth", () => toStlForShapes(source))), "model/stl");
         }
         return { fileName, format, count: source.length };
       }
@@ -11134,7 +11199,13 @@ export function SketchForgeEditor({
         const sharpAngle = Math.max(1, Math.min(CAD_MODIFIER_MAX_SHARP_ANGLE, mcpNumber(params.sharpAngle, 25)));
         const { response } = await prepareCadModifierForMcp(target, sharpAngle);
         const selectableEdgeIds = response.edges.filter((edge) => selectableCadModifierEdge(edge, sharpAngle)).map((edge) => edge.id);
-        return { object: mcpShapeSummary(target), sharpAngle, selectableEdgeIds, edges: response.edges };
+        const faces = response.planarFaces ?? [];
+        const largest = largestUpFace(faces);
+        const matched = params.query === undefined ? undefined : resolveEdgeQuery(parseEdgeQuery(params.query), response.edges,
+          response.edges.filter(e => selectableCadModifierEdge(e, sharpAngle)), faces);
+        return { object: mcpShapeSummary(target), sharpAngle, selectableEdgeIds, matched,
+          largestUpFace: largest ? {id:largest.id,area:largest.area,normal:largest.normal,origin:largest.origin} : null,
+          edges: params.query === undefined ? response.edges : undefined };
       }
 
       if (command.action === "apply_edge_treatment") {
@@ -11475,6 +11546,8 @@ export function SketchForgeEditor({
     initialSnap,
     invalidateCadModifierSession,
     mcpSceneSnapshot,
+    modelDrafts,
+    valuesController,
     postCadModifierRequestAsync,
     prepareCadModifierForMcp,
     restoreHistoryEntry,
@@ -11485,13 +11558,15 @@ export function SketchForgeEditor({
   }, [executeMcpCommand]);
 
   const stopModels = useCallback(() => {
+    setDraftView(null);
+    modelDrafts.clear();
     writeModelsEnabled(false);
     sessionStorage.removeItem(modelGrantKey(projectInfoRef.current.projectId));
     modelConsentSettleRef.current?.("deny");
     setModelPrompt(null);
     setModelConnected(false);
     setModelAction("");
-  }, []);
+  }, [modelDrafts]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -11534,7 +11609,8 @@ export function SketchForgeEditor({
         const payload = (await response.json().catch(() => null)) as { command?: SketchForgeMcpCommand | null } | null;
         const command = payload?.command;
         if (command) {
-          const label = modelActionLabel(command.action);
+          const label = (command.action === "apply_model_draft"
+            ? modelDrafts.summary(command.params.token, command.clientName ?? "") : undefined) ?? modelActionLabel(command.action);
           setModelAction(label);
           try {
             if (modelActionNeedsConsent(command.action)) {
@@ -11542,7 +11618,7 @@ export function SketchForgeEditor({
               if (sessionStorage.getItem(grantKey) !== "project") {
                 const choice = await new Promise<"once" | "project" | "deny">((resolve) => {
                   modelConsentSettleRef.current = resolve;
-                  setModelPrompt({ clientName: command.clientName || "A model", label });
+                  setModelPrompt({ clientName: command.clientName || "A model", label, applying:command.action==="apply_model_draft" && modelDrafts.summary(command.params.token, command.clientName ?? "") ? command.params.token : undefined, draftOnly: command.action === "draft_model" || command.action === "discard_model_draft" });
                 });
                 modelConsentSettleRef.current = null;
                 setModelPrompt(null);
@@ -11632,12 +11708,13 @@ export function SketchForgeEditor({
     document.addEventListener("visibilitychange", onWake);
     return () => {
       stopped = true;
+      modelDrafts.clear();
       window.clearInterval(heartbeatTimer);
       stopPoll();
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, []);
+  }, [modelDrafts]);
 
   useEffect(() => {
     if (process.env.NODE_ENV === "production" || typeof window === "undefined") {
@@ -11793,7 +11870,7 @@ export function SketchForgeEditor({
     void run();
   }, [commitShapes]);
 
-  const exportDesign = useCallback((format: ExportFormat) => {
+  const exportDesign = useCallback((format: ExportFormat, held?: HeldTextures) => {
     const sourceShapes = hasSelection ? selectedShapes : shapes;
     const exportable = sourceShapes.filter((shape) => !shape.hole && !shape.hidden && !isConstructionShape(shape));
     if (exportable.length === 0) {
@@ -11805,11 +11882,16 @@ export function SketchForgeEditor({
       setNotice(`${invalidSvg}. Re-import the source SVG after fixing its contours`);
       return;
     }
-    if (!surfaceTexturesReady(exportable)) {
-      setNotice("Finishing the texture, then exporting");
-      void ensureSurfaceTextures(exportable).then(() => exportDesign(format));
+    // The parts, and the textures built for them, stay the ones chosen when Export was pressed.
+    if (!held) {
+      if (!surfaceTexturesReady(exportable)) setNotice("Finishing the texture, then exporting");
+      void holdSurfaceTextures(exportable).then((textures) => {
+        if (textures.failed.length > 0) setNotice(textureFailureNotice(textures.failed));
+        else exportDesign(format, textures);
+      });
       return;
     }
+    const textures = held;
     const selectedNotice = `Exported ${exportable.length} selected shape${exportable.length === 1 ? "" : "s"}`;
     // Near xTool Studio's 100 MB model limit, say so, for anyone engraving it inside crystal.
     const trianglesOf = (shape: WorkplaneShape): number => {
@@ -11835,8 +11917,8 @@ export function SketchForgeEditor({
       // allocation failure on a very dense model throws here, not in the promise.
       try {
         // Files leave at full smoothness, whatever the view is set to draw.
-        const meshes = withDisplayQuality("smooth", () => exportable.map(printMeshForShape));
-        void downloadBlobFile(projectExportFileName(projectName, "stl"), toStl(meshes), "model/stl")
+        const bytes = withHeldTextures(textures, () => withDisplayQuality("smooth", () => toStlForShapes(exportable)));
+        void downloadBlobFile(projectExportFileName(projectName, "stl"), bytes, "model/stl")
           .then((result) => {
             finishNotice("STL", result);
             if (!isLessonProjectId(projectInfoRef.current.projectId)) return;
@@ -11852,10 +11934,12 @@ export function SketchForgeEditor({
     }
     if (format === "3mf") {
       try {
-        const exported = withDisplayQuality("smooth", () => to3mfForShapes(exportable));
+        const exported = withHeldTextures(textures, () => withDisplayQuality("smooth", () => to3mfForShapes(exportable)));
         const label = exported.preserved
           ? "3MF. The model was updated and the file’s other settings were kept"
-          : "3MF";
+          : exportable.some((shape) => shape.source3mfKey)
+            ? "3MF. The model is right, but the original file’s slicer settings could not be kept"
+            : "3MF";
         void downloadBlobFile(projectExportFileName(projectName, "3mf"), exported.bytes, "model/3mf")
           .then((result) => finishNotice(label, result))
           .catch((error: unknown) => failNotice("3MF", error));
@@ -11865,7 +11949,7 @@ export function SketchForgeEditor({
       return;
     }
     try {
-      const meshes = withDisplayQuality("smooth", () => exportable.map(printMeshForShape));
+      const meshes = withHeldTextures(textures, () => withDisplayQuality("smooth", () => exportable.map(printMeshForShape)));
       void downloadTextFile(projectExportFileName(projectName, "obj"), toObj(meshes), "text/plain")
         .then((result) => finishNotice("OBJ", result))
         .catch((error: unknown) => failNotice("OBJ", error));
@@ -12410,6 +12494,8 @@ export function SketchForgeEditor({
     setNotice(`Packed ${count} part${count === 1 ? "" : "s"} on the bed, ${Number(gap.toFixed(2))} mm apart.${extra}${big}${skipped}`);
   }, [commitShapes, hasSelection, selectedShapes, shapes]);
   /** A laser design's cut file: every part's outline, marked cut, score or engrave, at true size. */
+  // The cut the "too narrow" warning was about, so saving the same one again goes ahead.
+  const warnedCutRef = useRef<{ parts: WorkplaneShape[]; kerf: number } | null>(null);
   const saveCutFile = useCallback(async (format: "svg" | "dxf", openIn?: LaserApp | null) => {
     const source = (hasSelection ? selectedShapes : shapes).filter((shape) => !shape.hole && !shape.hidden && !isConstructionShape(shape));
     if (source.length === 0) {
@@ -12424,6 +12510,14 @@ export function SketchForgeEditor({
       const layout = buildCutLayout(runtime, parts, { kerfMm: settings.kerfMm });
       if (!layout.bounds) {
         setNotice("Nothing to cut: the parts have no outline seen from above. Lay them flat on the workplane.");
+        return;
+      }
+      const lostGaps = closedGapNotice(layout, settings.kerfMm);
+      const warned = warnedCutRef.current;
+      const sameCut = warned?.kerf === settings.kerfMm && warned.parts.length === source.length && warned.parts.every((shape, index) => shape === source[index]);
+      if (lostGaps && !sameCut) {
+        warnedCutRef.current = { parts: source, kerf: settings.kerfMm };
+        setNotice(lostGaps);
         return;
       }
       const label = format === "svg" ? "cut file" : "DXF";
@@ -12452,7 +12546,12 @@ export function SketchForgeEditor({
       const saved = opened
         ? `Sent the ${label} to ${opened.name}.${xtoolHint} It is saved at ${opened.path}`
         : result.mode === "folder" ? `Saved the ${label} to ${result.path}` : `Saved the ${label}`;
-      setNotice(`${saved}: ${lengths}.${skipped}${thickness}`);
+      const wide = layout.bounds.maxX - layout.bounds.minX;
+      const deep = layout.bounds.maxY - layout.bounds.minY;
+      const oversize = wide > settings.laserWidth + settings.kerfMm + 0.2 || deep > settings.laserDepth + settings.kerfMm + 0.2
+        ? " It is bigger than the laser's bed. To cut one sheet at a time, select that sheet's parts and save again."
+        : "";
+      setNotice(`${saved}: ${lengths}.${skipped}${thickness}${oversize}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not make the cut file");
     } finally {
@@ -12460,7 +12559,7 @@ export function SketchForgeEditor({
     }
   }, [celebrateExport, hasSelection, projectName, selectedShapes, shapes]);
 
-  const openInSlicer = useCallback(() => {
+  const openInSlicer = useCallback((held?: HeldTextures) => {
     if (slicer.busy) return;
     const sourceShapes = hasSelection ? selectedShapes : shapes;
     const exportable = sourceShapes.filter((shape) => !shape.hole && !shape.hidden && !isConstructionShape(shape));
@@ -12477,16 +12576,19 @@ export function SketchForgeEditor({
       exportDesign("3mf");
       return;
     }
-    if (!surfaceTexturesReady(exportable)) {
-      setNotice("Finishing the texture, then opening the slicer");
-      void ensureSurfaceTextures(exportable).then(() => openInSlicer());
+    if (!held) {
+      if (!surfaceTexturesReady(exportable)) setNotice("Finishing the texture, then opening the slicer");
+      void holdSurfaceTextures(exportable).then((textures) => {
+        if (textures.failed.length > 0) setNotice(textureFailureNotice(textures.failed));
+        else openInSlicer(textures);
+      });
       return;
     }
     const format = slicer.choice.format;
     const filename = projectExportFileName(projectName, format);
     let bytes: Uint8Array;
     try {
-      bytes = withDisplayQuality("smooth", () => (format === "stl" ? toStl(exportable.map(printMeshForShape)) : to3mfForShapes(exportable).bytes));
+      bytes = withHeldTextures(held, () => withDisplayQuality("smooth", () => (format === "stl" ? toStlForShapes(exportable) : to3mfForShapes(exportable).bytes)));
     } catch (error: unknown) {
       setNotice(error instanceof Error ? error.message : "Could not open the slicer");
       return;
@@ -14362,13 +14464,29 @@ export function SketchForgeEditor({
           <button type="button" onClick={stopModels}>Stop</button>
         </div>
       ) : null}
+      {draftView && draftView.scene===shapes && !modelPrompt ? (
+        <aside aria-label="Model draft" style={{position:"absolute",zIndex:90,left:"50%",top:"50%",transform:"translate(-50%,-50%)",background:"var(--panel, #fff)",color:"var(--ink, #362d26)",padding:16,borderRadius:16,boxShadow:"0 12px 50px #0004",maxHeight:"76vh",overflow:"auto",width:"min(520px,85vw)"}}>
+          <strong>Draft · Changes haven’t been applied</strong>
+          <button type="button" style={{float:"right"}} onClick={()=>setDraftView(null)}>Close</button>
+          <img alt={draftView.image.face+" view of proposed parts"} src={draftView.image.dataUrl} style={{width:"100%",height:"min(46vh,440px)",objectFit:"contain",marginBlock:8}} />
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            {draftFaces.map(face=><button key={face} type="button" aria-pressed={draftView.image.face===face}
+              style={{textTransform:"capitalize",fontWeight:draftView.image.face===face ? 800 : 400}}
+              onClick={()=>{try {setDraftView({...draftView,image:renderDraft(draftView.parts,face)});} catch {setNotice("Couldn’t show this angle.");}}}>{face}</button>)}
+          </div>
+          <p style={{overflowWrap:"anywhere"}}>{draftView.summary}</p>
+        </aside>
+      ) : null}
       {modelPrompt ? (
         <section className="dashboard-confirm-overlay editor-unsaved-overlay" role="dialog" aria-modal="true" aria-labelledby="model-allow-title">
           <div className="dashboard-confirm-dialog">
             <header>
-              <strong id="model-allow-title">{modelPrompt.clientName} wants to change this project</strong>
+              <strong id="model-allow-title">{modelPrompt.clientName} {modelPrompt.draftOnly ? "wants to work on a draft" : "wants to change this project"}</strong>
             </header>
-            <p>{modelPrompt.label}. You can undo it from History.</p>
+            {draftView && draftView.scene===shapes && modelPrompt.applying===draftView.token ? (
+              <img alt={draftView.image.face+" view of changes"} src={draftView.image.dataUrl} style={{width:"100%",height:"min(22vh,200px)",objectFit:"contain"}} />
+            ) : null}
+            <p style={{ maxHeight: "28vh", overflow: "auto", overflowWrap: "anywhere" }}>{modelPrompt.label}. {modelPrompt.draftOnly ? "Your design will stay as it is." : "You can undo it from History."}</p>
             <div className="dashboard-confirm-actions">
               <button type="button" className="dashboard-confirm-cancel" onClick={() => modelConsentSettleRef.current?.("deny")}>Deny</button>
               <button type="button" className="dashboard-confirm-cancel" onClick={() => modelConsentSettleRef.current?.("once")}>Allow once</button>
@@ -14781,7 +14899,7 @@ export function SketchForgeEditor({
               onToolChange={setActiveSketchTool}
               onNotice={setNotice}
               showConstruction={sketchDoc.settings.showConstruction}
-              constructionGuides={constructionGuideLines(sketchDoc, sketchProfile)}
+              constructionGuides={sketchGuideLines}
               onEditSegmentLength={editSketchSegmentLength}
               onEditCornerAngle={editSketchCornerAngle}
               onEditCircleRadius={editSketchCircleRadius}
@@ -15634,8 +15752,8 @@ export function SketchForgeEditor({
             setStlSeatPrompt(null);
             setTopPanel(null);
           }}
-          onExport={exportDesign}
-          onOpenSlicer={openInSlicer}
+          onExport={(format) => exportDesign(format)}
+          onOpenSlicer={() => openInSlicer()}
           slicerLabel={slicer.choice.label}
           slicerCaption={slicer.choice.caption}
           slicerBusy={slicer.busy}

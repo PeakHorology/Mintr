@@ -79,7 +79,11 @@ import {
   type FolderPasswordLock,
 } from "@/lib/folderLock";
 import { decryptPeakcadText, encryptPeakcadText, isEncryptedPeakcadText } from "@/lib/peakcadFileLock";
-import { serializeStoredProject } from "@/lib/projectStoreClient";
+import { carryFolderUnlock, dropFolderUnlock, restorableFolderUnlocks, takeCarriedFolderUnlocks } from "@/lib/folderUnlockCarry";
+import { flushStoredProjectHistory, projectIsStored, serializeStoredProject } from "@/lib/projectStoreClient";
+import { fileRevision, nextRevision, queueProjectSave, setFileRevision, writeFileVersion, type FileRevisions } from "@/lib/projectFileWrites";
+import { designsToLetGo } from "@/lib/closedDesignMemory";
+import { designHasLostParts, fillLostParts } from "@/lib/projectMeshBlobs";
 import { designFontLibrary, designFontsNotKeptMessage, installDesignFontsReport } from "@/lib/customFontStore";
 import { isCrystalDesign, loadMachineChoice, machineHasLaser, type DesignKind, type MachineChoice } from "@/lib/laserMachine";
 import { NewDesignChooser } from "@/components/NewDesignChooser";
@@ -143,10 +147,13 @@ import { insideIpadApp, tabletLayoutActive } from "@/lib/tabletLayout";
 import { installTabletNumberKeys } from "@/lib/tabletKeys";
 import { installTouchHoldContextMenu } from "@/lib/touchContextMenu";
 import { followIpadSafeArea, followThemeWithIpadStatusBar, ipadCloudPlugin, mintrAppOnMac } from "@/lib/ipadFiles";
+import { settleProjectSaves } from "@/lib/projectSaveSettle";
 import {
+  cloudCopyId,
   cloudSyncMessage,
   loadCloudSyncState,
   otherDeviceCopyName,
+  projectListHolds,
   runCloudSync,
   saveCloudSyncState,
   type CloudHost,
@@ -160,6 +167,9 @@ import {
   noteDeletedHere,
   readDeletedHere,
 } from "@/lib/cloudLibrary";
+
+const LOST_PARTS_NOTICE = "Some parts of this design could not be read. Its saved file has been left as it was.";
+const LOST_PARTS_SAVE_NOTICE = "Some parts of this design could not be read, so its saved file was left alone. Use Save As to keep this version too.";
 
 export default function Home() {
   const [mounted, setMounted] = useState(false);
@@ -226,10 +236,13 @@ export default function Home() {
   const projectSecretsRef = useRef(new Map<string, string>());
   const projectShapesByIdRef = useRef<Record<string, ProjectShapeCacheEntry>>({});
   const projectFolderMapRef = useRef<Record<string, string | null>>({});
-  const lastDiskRevisionRef = useRef<Record<string, number>>({});
+  const fileRevisionsRef = useRef<FileRevisions>({});
   // The newest autosave not yet written to the .mintr file, per project.
   const pendingDiskWritesRef = useRef<Record<string, PendingDiskWrite>>({});
+  // The newest edit that could not be saved, per project. A later save that works clears it.
+  const failedSavesRef = useRef<Record<string, ProjectShapeCacheEntry>>({});
   const knownFilePathRef = useRef<Record<string, string>>({});
+  const persistCachedProjectFileRef = useRef<((projectId: string, filePath: string) => void) | null>(null);
   const dashboardOrderRef = useRef<DashboardOrder>(emptyDashboardOrder());
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   const viewRef = useRef<AppView>(view);
@@ -390,6 +403,7 @@ export default function Home() {
   }, []);
 
   const lockFolderSession = useCallback((folderId: string) => {
+    dropFolderUnlock(folderId);
     if (!unlockedFolderIdsRef.current.has(folderId)) return;
     const next = new Set(unlockedFolderIdsRef.current);
     next.delete(folderId);
@@ -434,21 +448,29 @@ export default function Home() {
     previousPassword: string | null,
   ) => {
     if (!project.filePath || !hasDesktopProjectFiles()) return;
-    const cached = projectShapesByIdRef.current[project.id];
-    let plain: string | null = null;
-    if (cached) {
-      plain = await serializeProjectForDisk(project, cached);
-    } else {
-      const existing = await readPeakcadPathText(project.filePath).catch(() => null);
-      if (!existing) return;
-      plain = isEncryptedPeakcadText(existing.text)
-        ? (previousPassword ? await decryptPeakcadText(existing.text, previousPassword) : null)
-        : existing.text;
-    }
-    if (!plain) return;
-    const packed = await packPeakcadText(plain);
-    const text = nextPassword ? await encryptPeakcadText(packed, nextPassword) : packed;
-    await writePeakcadText(project.filePath, text);
+    const path = project.filePath;
+    const rewritten = await queueProjectSave(projectShapeSaveQueuesRef.current, project.id, async () => {
+      const cached = projectShapesByIdRef.current[project.id];
+      // A design missing some parts leaves its file's contents alone; only the lock changes.
+      const live = cached && !designHasLostParts(cached.shapes) ? cached : null;
+      let plain: string | null = null;
+      if (live) {
+        plain = await serializeProjectForDisk(project, live);
+      } else {
+        const existing = await readPeakcadPathText(path).catch(() => null);
+        if (!existing) return false;
+        plain = isEncryptedPeakcadText(existing.text)
+          ? (previousPassword ? await decryptPeakcadText(existing.text, previousPassword) : null)
+          : existing.text;
+      }
+      if (!plain) return false;
+      const packed = await packPeakcadText(plain);
+      const text = nextPassword ? await encryptPeakcadText(packed, nextPassword) : packed;
+      await writePeakcadText(path, text);
+      if (live) setFileRevision(fileRevisionsRef.current, path, live.revision);
+      return true;
+    });
+    if (!rewritten) return;
     if (nextPassword) projectSecretsRef.current.set(project.id, nextPassword);
     else projectSecretsRef.current.delete(project.id);
   }, []);
@@ -488,12 +510,16 @@ export default function Home() {
     );
     if (secrets?.next) folderSecretsRef.current.set(folderId, secrets.next);
     else if (secrets) folderSecretsRef.current.delete(folderId);
+    if (secrets?.next && unlockedFolderIdsRef.current.has(folderId)) carryFolderUnlock(folderId, secrets.next);
+    else if (secrets) dropFolderUnlock(folderId);
     if (!passwordLock) lockFolderSession(folderId);
     if (secrets) rewriteFolderProjectFiles(folderId, secrets.next, secrets.previous);
   }, [lockFolderSession, rewriteFolderProjectFiles]);
 
   const rememberFolderPassword = useCallback((folderId: string, password: string) => {
     folderSecretsRef.current.set(folderId, password);
+    // Called right after the folder is unlocked, so a crash reload can keep it open.
+    if (unlockedFolderIdsRef.current.has(folderId)) carryFolderUnlock(folderId, password);
     rewriteFolderProjectFiles(folderId, password, password, { onlyUnlocked: true });
     // iPad and Mac app: designs in this folder waiting in iCloud can be opened now.
     cloudSyncKickRef.current?.();
@@ -526,6 +552,24 @@ export default function Home() {
     }
     return { document: parsePeakcadDocument(plain), path };
   }, [askFilePassword]);
+
+  /** The parts in a design's saved file, or null when it can't be read without asking for a password. */
+  const readProjectFileShapes = useCallback(async (project: DashboardProject) => {
+    if (!project.filePath || !hasDesktopProjectFiles()) return null;
+    try {
+      let plain = await unpackPeakcadText((await readPeakcadPathText(project.filePath)).text);
+      if (isEncryptedPeakcadText(plain)) {
+        const password = (project.folderId ? folderSecretsRef.current.get(project.folderId) : undefined)
+          ?? projectSecretsRef.current.get(project.id);
+        if (!password) return null;
+        plain = await unpackPeakcadText(await decryptPeakcadText(plain, password));
+      }
+      const document = parsePeakcadDocument(plain);
+      return document.project.id === project.id ? document.shapes : null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const projectNeedsFolderPassword = (projectId: string) => {
     const project = projectsRef.current.find((item) => item.id === projectId) ?? readProjects().find((item) => item.id === projectId);
@@ -577,6 +621,18 @@ export default function Home() {
     setProjects(homeProjects);
     setFolders(storedFolders);
     foldersJsonRef.current = JSON.stringify(storedFolders.map(folderForStorage));
+    // After the desktop app reloaded a crashed page, folders that were open stay open.
+    const carriedUnlocks = restorableFolderUnlocks(takeCarriedFolderUnlocks(), storedFolders);
+    if (carriedUnlocks.length) {
+      const unlocked = new Set(unlockedFolderIdsRef.current);
+      for (const { folderId, password } of carriedUnlocks) {
+        folderSecretsRef.current.set(folderId, password);
+        unlocked.add(folderId);
+        carryFolderUnlock(folderId, password);
+      }
+      unlockedFolderIdsRef.current = unlocked;
+      setUnlockedFolderIds([...unlocked]);
+    }
     if (STATIC_EXPORT_BUILD) {
       storedProjects.forEach((project) => {
         const raw = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
@@ -664,7 +720,7 @@ export default function Home() {
     const wantsEditor = params.has("codexBooleanCase") || params.get("editor") === "1";
     const requestedProjectId = params.get("project");
     const requestedProject = requestedProjectId ? homeProjects.find((project) => project.id === requestedProjectId) : null;
-    const requestedFolder = requestedProject?.folderId
+    const requestedFolder = requestedProject?.folderId && !unlockedFolderIdsRef.current.has(requestedProject.folderId)
       ? storedFolders.find((folder) => folder.id === requestedProject.folderId && folder.passwordLock)
       : null;
     if (wantsEditor && requestedFolder && requestedProject) {
@@ -819,10 +875,26 @@ export default function Home() {
 
     let canceled = false;
     void loadProjectShapes(activeProjectId)
-      .then((record) => {
+      .then(async (record) => {
         if (canceled) return;
+        let filled = false;
+        if (record && designHasLostParts(record.shapes)) {
+          const good = await readProjectFileShapes(activeProject);
+          if (canceled) return;
+          const shapes = good ? fillLostParts(record.shapes, good) : record.shapes;
+          filled = !designHasLostParts(shapes);
+          // The old undo steps point at the lost parts too, so a filled design starts fresh ones.
+          if (filled) record = { ...record, shapes, history: undefined, historyIndex: undefined };
+          setOpeningNotice({
+            projectId: activeProjectId,
+            text: filled
+              ? "Some parts could not be read, so Mintr brought them back from the saved file."
+              : LOST_PARTS_NOTICE,
+          });
+        }
         const revision = Math.max(targetRevision, record?.revision ?? 0, Date.now());
         const entry = projectShapeCacheEntry(revision, record?.shapes ?? [], record?.history, record?.historyIndex);
+        if (filled) void saveProjectShapes(activeProjectId, entry, { fullHistory: true }).catch(() => undefined);
         setProjectShapesById((current) => {
           const existing = current[activeProjectId];
           if (existing && existing.revision >= Math.max(targetRevision, record?.revision ?? 0)) {
@@ -851,7 +923,7 @@ export default function Home() {
     return () => {
       canceled = true;
     };
-  }, [activeProjectId, mounted, projects]);
+  }, [activeProjectId, mounted, projects, readProjectFileShapes]);
 
   useEffect(() => {
     if (!openingProjectId) return;
@@ -1025,8 +1097,9 @@ export default function Home() {
     (
       opened: { document: PeakcadDocument; path: string | null },
       shouldOpen: boolean,
-      // iCloud sync: a newer version of a design this device has, which replaces it instead of opening as a copy.
-      { replace = false }: { replace?: boolean } = {},
+      // iCloud sync: `replace` is a newer version of a design this device has, which replaces it instead
+      // of opening as a copy. `stored` means its parts are already saved on this device.
+      { replace = false, stored = false }: { replace?: boolean; stored?: boolean } = {},
     ) => {
       const { document, path } = opened;
       // Fonts the design brought with it join this computer's fonts, so its text looks as it was made.
@@ -1128,10 +1201,15 @@ export default function Home() {
         document.history,
         document.historyIndex,
       );
+      // What the file holds now is what was just read from it, not what Mintr last wrote there.
+      if (path) setFileRevision(fileRevisionsRef.current, path, knownFilePathRef.current[project.id] === path ? entry.revision : undefined);
       setProjectShapesById((current) => ({ ...current, [project.id]: entry }));
-      void saveProjectShapes(project.id, entry, { fullHistory: true }).catch(() => {
-        setDashboardNotice("Could not store the opened project locally.");
-      });
+      if (!stored) {
+        // It takes the place of the design kept here even when the file is an older version.
+        void saveProjectShapes(project.id, entry, { fullHistory: true, replace: Boolean(existing) }).catch(() => {
+          setDashboardNotice("Could not store the opened project locally.");
+        });
+      }
       if (document.project.thumbnailUrl) {
         void saveProjectThumbnail(
           project.id,
@@ -1248,6 +1326,11 @@ export default function Home() {
       }
       cached = projectShapeCacheEntry(stored.revision, stored.shapes ?? [], stored.history, stored.historyIndex);
     }
+    if (!forceSaveAs && project.filePath && hasDesktopProjectFiles() && designHasLostParts(cached.shapes)) {
+      setDashboardNotice(LOST_PARTS_SAVE_NOTICE);
+      notifyEditor(LOST_PARTS_SAVE_NOTICE);
+      return false;
+    }
     try {
       const plain = await serializeProjectForDisk(project, cached);
       const text = await sealPeakcadText(project, plain, true);
@@ -1257,17 +1340,10 @@ export default function Home() {
         // after this Save and leave the file behind.
         const filePath = project.filePath;
         const revision = cached.revision;
-        const previous = projectShapeSaveQueuesRef.current[projectId] ?? Promise.resolve();
-        const write = previous.catch(() => undefined).then(async () => {
-          await writePeakcadText(filePath, text);
-          lastDiskRevisionRef.current[projectId] = Math.max(lastDiskRevisionRef.current[projectId] ?? 0, revision);
-        });
-        projectShapeSaveQueuesRef.current[projectId] = write;
-        try {
-          await write;
-        } finally {
-          if (projectShapeSaveQueuesRef.current[projectId] === write) delete projectShapeSaveQueuesRef.current[projectId];
-        }
+        await queueProjectSave(projectShapeSaveQueuesRef.current, projectId, () => (
+          // Packing a big design takes a while. If a newer autosave got in first, the file has this Save in it already.
+          writeFileVersion(fileRevisionsRef.current, filePath, revision, () => writePeakcadText(filePath, text))
+        ));
         setProjects((current) =>
           current.map((item) => (item.id === projectId ? withSavedPeakcadFile(item, project.filePath) : item)),
         );
@@ -1276,8 +1352,10 @@ export default function Home() {
       }
       const nextPath = await savePeakcadTextAs(text, project.name);
       if (nextPath) {
-        lastDiskRevisionRef.current[projectId] = cached.revision;
+        setFileRevision(fileRevisionsRef.current, nextPath, cached.revision);
         setProjects((current) => claimPeakcadPath(current, projectId, nextPath));
+        // Edits made while the save window was open go into the new file too.
+        persistCachedProjectFileRef.current?.(projectId, nextPath);
         setDashboardNotice(`Saved ${peakcadBasename(nextPath)}`);
         return true;
       }
@@ -1294,24 +1372,24 @@ export default function Home() {
       setDashboardNotice(error instanceof Error ? error.message : "Could not save the project.");
       return false;
     }
-  }, [sealPeakcadText]);
+  }, [notifyEditor, sealPeakcadText]);
 
   const persistCachedProjectFile = useCallback((projectId: string, filePath: string) => {
     if (!hasDesktopProjectFiles()) return;
-    const latest = projectsRef.current.find((item) => item.id === projectId);
-    const cached = projectShapesByIdRef.current[projectId];
-    if (!latest || !cached) return;
-    lastDiskRevisionRef.current[projectId] = cached.revision;
-    void serializeProjectForDisk({ ...latest, filePath }, cached)
-      .then((plain) => sealPeakcadText({ ...latest, filePath }, plain, false))
-      .then((text) => {
-        if (!text) return;
-        return writePeakcadText(filePath, text);
-      })
-      .catch((error) => {
-        setDashboardNotice(error instanceof Error ? error.message : "Could not save the project.");
-      });
+    if (!projectShapesByIdRef.current[projectId]) return;
+    void queueProjectSave(projectShapeSaveQueuesRef.current, projectId, async () => {
+      const latest = projectsRef.current.find((item) => item.id === projectId);
+      const cached = projectShapesByIdRef.current[projectId];
+      if (!latest || !cached || designHasLostParts(cached.shapes)) return;
+      if (fileRevision(fileRevisionsRef.current, filePath) >= cached.revision) return;
+      const plain = await serializeProjectForDisk({ ...latest, filePath }, cached);
+      const text = await sealPeakcadText({ ...latest, filePath }, plain, false);
+      if (text) await writeFileVersion(fileRevisionsRef.current, filePath, cached.revision, () => writePeakcadText(filePath, text));
+    }).catch((error) => {
+      setDashboardNotice(error instanceof Error ? error.message : "Could not save the project.");
+    });
   }, [sealPeakcadText]);
+  persistCachedProjectFileRef.current = persistCachedProjectFile;
 
   useEffect(() => {
     if (!hasDesktopProjectFiles()) return;
@@ -1484,15 +1562,21 @@ export default function Home() {
     const queuedWrite = previousSave.catch(() => undefined).then(async () => {
       const project = projectsRef.current.find((item) => item.id === projectId);
       if (!project?.filePath || !hasDesktopProjectFiles()) return;
-      if ((lastDiskRevisionRef.current[projectId] ?? 0) >= pending.revision) return;
+      const filePath = project.filePath;
+      if (fileRevision(fileRevisionsRef.current, filePath) >= pending.revision) return;
+      // Opening it already said some parts are missing. The file may be the last whole copy.
+      if (designHasLostParts(pending.entry.shapes)) return;
       const revision = pending.revision;
+      if (pending.stored) await flushStoredProjectHistory(projectId);
       const meta = peakcadProjectMeta({ ...project, updatedAt: revision, revision }, pending.entry.shapes.length);
       const plain = (pending.stored ? await serializeStoredProject(projectId, meta, projectDesignFonts(pending.entry)).catch(() => null) : null)
         ?? serializePeakcadDocument(buildDocumentForProject({ ...project, updatedAt: revision, revision }, pending.entry));
       const text = await sealPeakcadText({ ...project, updatedAt: revision, revision }, plain, false);
       if (text) {
-        await writePeakcadText(project.filePath, text);
-        lastDiskRevisionRef.current[projectId] = Math.max(lastDiskRevisionRef.current[projectId] ?? 0, revision);
+        await writeFileVersion(fileRevisionsRef.current, filePath, revision, () => writePeakcadText(filePath, text)).catch((error: unknown) => {
+          failedSavesRef.current[projectId] = pending.entry;
+          throw error;
+        });
       }
     });
     projectShapeSaveQueuesRef.current[projectId] = queuedWrite;
@@ -1522,10 +1606,16 @@ export default function Home() {
     // the last 120ms debounce — and all of an in-progress drag, whose only persistence path is that
     // flush. Ordering is enforced by the revision guards below, so all this needs to reject is a
     // snapshot for a project that no longer exists.
-    if (!projectsRef.current.some((project) => project.id === snapshot.projectId)) {
+    const edited = projectsRef.current.find((project) => project.id === snapshot.projectId);
+    if (!edited) {
       return;
     }
-    const revision = Math.max(Date.now(), nextProjectRevisionRef.current + 1);
+    const revision = nextRevision(
+      Date.now(),
+      nextProjectRevisionRef.current,
+      edited.revision,
+      projectShapesByIdRef.current[snapshot.projectId]?.revision,
+    );
     nextProjectRevisionRef.current = revision;
     const entry = projectShapeCacheEntry(revision, snapshot.shapes, snapshot.history, snapshot.historyIndex);
     setProjectShapesById((current) => {
@@ -1542,10 +1632,20 @@ export default function Home() {
     const previousSave = projectShapeSaveQueuesRef.current[snapshot.projectId] ?? Promise.resolve();
     const queuedSave = previousSave.catch(() => undefined).then(async () => {
       let storeError: unknown = null;
-      const stored = await saveProjectShapes(snapshot.projectId, entry).then(() => true, (error: unknown) => {
+      const stored = await saveProjectShapes(snapshot.projectId, entry).then((result) => {
+        if (result === "stale") {
+          // Another window saved this design since; its version was kept.
+          const message = "This design was changed in another window, so that version was kept. Go home and open it again to carry on from it.";
+          setDashboardNotice(message);
+          notifyEditor(message);
+        }
+        return true;
+      }, (error: unknown) => {
         storeError = error;
         return false;
       });
+      if (stored) delete failedSavesRef.current[snapshot.projectId];
+      else failedSavesRef.current[snapshot.projectId] = entry;
       // The store save above is the instant safety copy. Rewriting the whole .mintr
       // file after every nudge stalled big designs, so the file catches up a few
       // seconds after the last change (and at once on Save, close or leaving the
@@ -1846,6 +1946,7 @@ export default function Home() {
     // permanent in storage. Wait for the queue, then delete.
     const queued = projectShapeSaveQueuesRef.current[projectId] ?? Promise.resolve();
     delete projectShapeSaveQueuesRef.current[projectId];
+    delete failedSavesRef.current[projectId];
     void queued.catch(() => undefined).then(() => deleteProjectShapes(projectId)).catch(() => {
       setDashboardNotice("Could not delete project shapes from local storage");
     });
@@ -2025,22 +2126,36 @@ export default function Home() {
     });
   }, [confirmLeaveEditor, openFromDisk, saveProjectToDisk]);
 
-  const awaitProjectSaveQueue = useCallback(async (projectId: string) => {
-    // Let the store save in flight finish, then write the file now instead of waiting.
-    await projectShapeSaveQueuesRef.current[projectId]?.catch(() => undefined);
-    writePendingProjectFile(projectId);
-    let queue = projectShapeSaveQueuesRef.current[projectId];
-    while (queue) {
-      try {
-        await queue;
-      } catch {
-        return false;
+  /** Lets every save of a design finish, the waiting file write included. False if the newest edit isn't saved. */
+  // Big designs that were closed don't stay in memory for the whole session.
+  useEffect(() => {
+    let timer = 0;
+    const look = () => {
+      const { letGo, waiting } = designsToLetGo(projectShapesByIdRef.current, {
+        isOpen: (id) => id === activeProjectId || id === openingProjectId,
+        isStored: (id) => projectIsStored(id)
+          && !projectShapeSaveQueuesRef.current[id]
+          && !pendingDiskWritesRef.current[id]
+          && !failedSavesRef.current[id],
+      });
+      if (letGo.length > 0) {
+        setProjectShapesById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !letGo.includes(id))));
       }
-      const next = projectShapeSaveQueuesRef.current[projectId];
-      if (next === queue) break;
-      queue = next;
-    }
-    return true;
+      if (waiting) timer = window.setTimeout(look, 5000);
+    };
+    timer = window.setTimeout(look, 3000);
+    return () => window.clearTimeout(timer);
+  }, [activeProjectId, openingProjectId, projectShapesById]);
+
+  const awaitProjectSaveQueue = useCallback(async (projectId: string) => {
+    const saved = await settleProjectSaves(projectId, {
+      running: (id) => projectShapeSaveQueuesRef.current[id],
+      writeWaitingFile: writePendingProjectFile,
+      hasFailed: (id) => Boolean(failedSavesRef.current[id]) && projectsRef.current.some((project) => project.id === id),
+    });
+    // The undo steps of the last second or two, which autosave leaves for a pause.
+    await flushStoredProjectHistory(projectId);
+    return saved;
   }, [writePendingProjectFile]);
 
   // iPad and Mac app: designs kept in step through Mintr's iCloud Drive folder. The rules are in
@@ -2070,6 +2185,8 @@ export default function Home() {
         if (!stored) return null;
         entry = projectShapeCacheEntry(stored.revision, stored.shapes ?? [], stored.history, stored.historyIndex);
       }
+      // A design with parts missing here must not replace a whole one in iCloud.
+      if (designHasLostParts(entry.shapes)) return null;
       // What the store holds (meshes shared between undo steps), or the in-memory copy if it can't be read.
       const plain = await serializeStoredProject(id, peakcadProjectMeta(project, entry.shapes.length), projectDesignFonts(entry)).catch(() => null)
         ?? serializePeakcadDocument(buildDocumentForProject(project, entry));
@@ -2099,21 +2216,37 @@ export default function Home() {
         payload: document,
       };
     },
-    apply: (design, mode) => {
+    apply: async (design, mode) => {
+      // The parts are saved here before the design shows, and an id goes back only once it's in the
+      // saved list too: after that, sync may clear the version in iCloud.
+      const shown = (id: string) => projectsRef.current.find((project) => project.id === id);
+      const listed = async (id: string) => {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          if (projectListHolds(window.localStorage.getItem(PROJECTS_STORAGE_KEY), id)) return id;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return null;
+      };
       if (mode === "copy") {
-        const id = createLocalId("project");
-        const now = Date.now();
-        applyOpenedDocument({
-          document: {
-            ...design.payload,
-            project: { ...design.payload.project, id, name: otherDeviceCopyName(design.name), revision: now, updatedAt: now },
-          },
-          path: null,
-        }, false);
-        return id;
+        // The same version always gets the same id, so trying again never makes a second copy.
+        const id = cloudCopyId(design.id, design.revision);
+        if (shown(id)) return listed(id);
+        const document: PeakcadDocument = {
+          ...design.payload,
+          project: { ...design.payload.project, id, name: otherDeviceCopyName(design.name), revision: design.revision, updatedAt: Date.now() },
+        };
+        await saveProjectShapes(id, projectShapeCacheEntry(design.revision, document.shapes, document.history, document.historyIndex), { fullHistory: true });
+        applyOpenedDocument({ document, path: null }, false, { stored: true });
+        return listed(id);
       }
-      applyOpenedDocument({ document: design.payload, path: null }, false, { replace: mode === "update" });
-      return design.id;
+      const document: PeakcadDocument = { ...design.payload, project: { ...design.payload.project, revision: design.revision } };
+      const before = shown(design.id)?.revision;
+      await saveProjectShapes(design.id, projectShapeCacheEntry(design.revision, document.shapes, document.history, document.historyIndex), { fullHistory: true, replace: true });
+      // Opened, changed or deleted while that saved: left for the next run, which looks afresh.
+      const isOpen = viewRef.current === "editor" && activeProjectIdRef.current === design.id;
+      if (isOpen || shown(design.id)?.revision !== before) return null;
+      applyOpenedDocument({ document, path: null }, false, { replace: mode === "update", stored: true });
+      return listed(design.id);
     },
     library: () => {
       const order = dashboardOrderRef.current;
@@ -2289,10 +2422,11 @@ export default function Home() {
     };
   }, [mounted]);
 
-  // A design changed, was added or was closed: sync a few seconds later.
+  // A design changed, was added or was closed, or a folder was unlocked (its designs can be read
+  // now): sync a few seconds later.
   useEffect(() => {
     cloudSyncKickRef.current?.();
-  }, [projects, view]);
+  }, [projects, view, unlockedFolderIds]);
 
   useEffect(() => {
     return subscribePeakcadSaveBeforeClose(async () => {
@@ -2310,12 +2444,22 @@ export default function Home() {
     // editor's 120 ms debounce and the store worker's in-flight transaction
     // would otherwise be cut off by the renderer going away, losing the last edit.
     return subscribePeakcadFlushBeforeClose(async () => {
-      const projectId = activeProjectIdRef.current;
       editorLeaveGuardRef.current?.flush?.();
-      if (!projectId) return true;
-      return awaitProjectSaveQueue(projectId);
+      // An edit that failed to save gets another go: closing asks again after "Try again".
+      for (const [id, entry] of Object.entries(failedSavesRef.current)) {
+        if (id in projectShapeSaveQueuesRef.current) continue;
+        updateProjectShapes({ projectId: id, shapes: entry.shapes, history: entry.history, historyIndex: entry.historyIndex });
+      }
+      // Designs left a moment ago may still be saving too, not only the open one.
+      const ids = new Set([
+        ...Object.keys(projectShapeSaveQueuesRef.current),
+        ...Object.keys(pendingDiskWritesRef.current),
+        ...Object.keys(failedSavesRef.current),
+      ]);
+      const results = await Promise.all([...ids].map(awaitProjectSaveQueue));
+      return results.every(Boolean);
     });
-  }, [awaitProjectSaveQueue]);
+  }, [awaitProjectSaveQueue, updateProjectShapes]);
 
   useEffect(() => {
     if (view !== "dashboard") return;

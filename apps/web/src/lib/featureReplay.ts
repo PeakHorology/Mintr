@@ -1,4 +1,5 @@
 import type { CadModifierEdge, CadPlanarFace } from "@/lib/cadModifierTypes";
+import { resolveEdgeQuery } from "@/lib/edgeQuery";
 import { matchRecipeEdgeIds } from "@/lib/edgeTreatmentRematch";
 import { fingerprintFromFrame, frameFromFaces, frameFromPoints, fromFrame, shapeBoxFrame } from "@/lib/partFeatures";
 import type { PartFeature, PartFeatureFrame, WorkplaneShape } from "@/types/sketchforge";
@@ -77,6 +78,7 @@ export function edgesForStep(feature: Extract<PartFeature, { kind: "fillet" | "c
     return pickable.length ? pickable.map((edge) => edge.id) : null;
   }
   const recorded = feature.frame;
+  if (feature.edges.query) return resolveEdgeQuery(feature.edges.query, prepared.edges, pickable, prepared.planarFaces);
   const live = frameFromPoints(prepared.edges.map((edge) => edge.points));
   if (!recorded || !live) return null;
   const fingerprints = feature.edges.fingerprints.map((print) => fingerprintFromFrame(print, recorded, live));

@@ -1,7 +1,10 @@
-import { meshForShape, sanitizeName, type MeshData, type Vec3 } from "@/lib/editorShapeMesh";
+import { appendMeshData, groupMeshChildren, meshForShape, placeGroupChildMesh, sanitizeName, type MeshData, type Vec3 } from "@/lib/editorShapeMesh";
+import { hasUsableCsgResultMesh } from "@/lib/csgTree";
+import { withDisplayQuality } from "@/lib/displayTessellation";
 import { shapeUsesImportedMesh } from "@/lib/gridfinity";
 import { meshGeometryKey, textContentKey } from "@/lib/meshContentHash";
-import { aabbsOverlap, worldAabb, type Aabb } from "@/lib/shapeBounds";
+import { aabbsOverlap, type Aabb } from "@/lib/shapeBounds";
+import { reachAabb } from "@/lib/shapeReach";
 import type { WorkplaneShape } from "@/types/sketchforge";
 import { normalizeSurfaceTexture, SIDE_DIRECTIONS, type SurfaceTexture, type SurfaceTextureFacePick } from "./surfaceTexture";
 import { CONTACT_MM, faceRegions, pickedRegions, stampCentre, type FaceRegions } from "./textureFaces";
@@ -29,7 +32,9 @@ type Entry =
   | { status: "ready"; result: SurfaceTextureResult }
   | { status: "failed"; message: string };
 
-const MAX_ENTRIES = 24;
+/** Room for more than the design on screen shows, or drawing one part would throw out another for ever. */
+const MIN_ENTRIES = 24;
+let texturedInScene = 0;
 const entries = new Map<string, Entry>();
 /** When each build finished, so the view can show a new texture rising into place once. */
 const finishedAt = new Map<string, number>();
@@ -135,12 +140,12 @@ const grown = (box: Aabb, by: number): Aabb => ({
 });
 
 function touchingTriangles(shape: WorkplaneShape, others: readonly WorkplaneShape[]): Float32Array {
-  const box = grown(worldAabb(shape), CONTACT_MM * 2);
+  const box = grown(reachAabb(shape), CONTACT_MM * 2);
   const [ox, oy, oz] = partOrigin(shape);
   const out: number[] = [];
   for (const other of others) {
     if (other.id === shape.id || other.hole || other.construction || other.hidden || other.kind === "sketch") continue;
-    if (!aabbsOverlap(box, worldAabb(other))) continue;
+    if (!aabbsOverlap(box, reachAabb(other))) continue;
     let mesh: MeshData;
     try {
       mesh = meshForShape({ ...other, surfaceTexture: undefined });
@@ -171,6 +176,7 @@ function touchingTriangles(shape: WorkplaneShape, others: readonly WorkplaneShap
  */
 export function setSurfaceTextureScene(shapes: readonly WorkplaneShape[]) {
   let changed = false;
+  texturedInScene = shapes.reduce((count, shape) => count + texturedParts(shape).length, 0);
   const seen = new Set<string>();
   for (const shape of shapes) {
     if (!hasSurfaceTexture(shape) || !normalizeSurfaceTexture(shape.surfaceTexture).smoothContacts) continue;
@@ -194,11 +200,14 @@ export function setSurfaceTextureScene(shapes: readonly WorkplaneShape[]) {
 function remember(key: string, entry: Entry) {
   entries.delete(key);
   entries.set(key, entry);
-  while (entries.size > MAX_ENTRIES) {
-    const oldest = entries.keys().next().value;
-    if (oldest === undefined) break;
+  let extra = entries.size - Math.max(MIN_ENTRIES, texturedInScene + 8);
+  for (const [oldest, { status }] of entries) {
+    if (extra <= 0) break;
+    // Someone is waiting for one still being built.
+    if (status === "pending") continue;
     entries.delete(oldest);
     finishedAt.delete(oldest);
+    extra -= 1;
   }
 }
 
@@ -220,6 +229,8 @@ type Job = {
   sideDirections: [number, number, number][];
   partAxes: [number, number, number][];
   queuedAt: number;
+  /** An export is waiting for it, so a newer look at the same part does not replace it. */
+  forExport: boolean;
   resolve: (result: SurfaceTextureResult | null) => void;
 };
 
@@ -268,16 +279,16 @@ async function pump() {
   running = false;
 }
 
-function start(key: string, shape: WorkplaneShape, source: { positions: Float32Array; indices: Uint32Array }) {
-  for (let i = queue.length - 1; i >= 0; i -= 1) {
-    if (queue[i].shapeId !== shape.id) continue;
+function start(key: string, shape: WorkplaneShape, source: { positions: Float32Array; indices: Uint32Array }, forExport = false) {
+  for (let i = forExport ? -1 : queue.length - 1; i >= 0; i -= 1) {
+    if (queue[i].shapeId !== shape.id || queue[i].forExport) continue;
     const [dropped] = queue.splice(i, 1);
     entries.delete(dropped.key);
     dropped.resolve(null);
   }
   const promise = new Promise<SurfaceTextureResult | null>((resolve) => {
     const texture = engineTexture(shape);
-    queue.push({ key, shapeId: shape.id, source, texture, contacts: contactsFor(shape, texture)?.triangles, sideDirections: sideDirectionsFor(shape, texture), partAxes: partAxesFor(shape), queuedAt: Date.now(), resolve });
+    queue.push({ key, shapeId: shape.id, source, texture, contacts: contactsFor(shape, texture)?.triangles, sideDirections: sideDirectionsFor(shape, texture), partAxes: partAxesFor(shape), queuedAt: Date.now(), forExport, resolve });
   });
   remember(key, { status: "pending", promise });
   void pump();
@@ -305,7 +316,12 @@ export function surfaceTextureState(shape: WorkplaneShape): SurfaceTextureState 
     void start(key, shape, source);
     return { status: "pending", key };
   }
-  if (entry.status === "ready") return { status: "ready", key, result: entry.result };
+  if (entry.status === "ready") {
+    // Used again, so it is the last to go.
+    entries.delete(key);
+    entries.set(key, entry);
+    return { status: "ready", key, result: entry.result };
+  }
   if (entry.status === "failed") return { status: "failed", key, message: entry.message };
   return { status: "pending", key };
 }
@@ -314,36 +330,102 @@ export function surfaceTextureState(shape: WorkplaneShape): SurfaceTextureState 
 export async function ensureSurfaceTexture(shape: WorkplaneShape): Promise<SurfaceTextureResult | null> {
   if (!hasSurfaceTexture(shape)) return null;
   const source = posedSource(shape);
-  const key = keyFor(shape, source);
+  return buildTexture(shape, source, keyFor(shape, source), false);
+}
+
+async function buildTexture(shape: WorkplaneShape, source: ReturnType<typeof posedSource>, key: string, forExport: boolean) {
   // A waiting build can be replaced by a newer one for the same part; then start this one again.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const entry = entries.get(key);
     if (entry?.status === "ready") return entry.result;
     if (entry?.status === "failed") return null;
-    const result = await (entry?.status === "pending" ? entry.promise : start(key, shape, source));
+    const result = await (entry?.status === "pending" ? entry.promise : start(key, shape, source, forExport));
     if (result) return result;
   }
   return null;
 }
 
-/** True when every textured part among the shapes has its texture built. */
+/** True when every textured part among the shapes has the texture an export needs. */
 export function surfaceTexturesReady(shapes: readonly WorkplaneShape[]): boolean {
-  return shapes.every((shape) => {
-    const state = surfaceTextureState(shape);
-    return state.status !== "pending";
-  });
+  return withDisplayQuality("smooth", () => shapes.flatMap(texturedParts).every((part) => {
+    try {
+      return entries.get(keyFor(part, posedSource(part)))?.status === "ready";
+    } catch {
+      return false;
+    }
+  }));
 }
 
-/** Builds any textures the shapes still need, so a sync export can read them. */
-export async function ensureSurfaceTextures(shapes: readonly WorkplaneShape[]): Promise<void> {
-  await Promise.all(shapes.map((shape) => ensureSurfaceTexture(shape)));
+/** The parts of a shape that wear a texture: itself, or the ones inside a Tie. */
+function texturedParts(shape: WorkplaneShape): WorkplaneShape[] {
+  if (hasSurfaceTexture(shape)) return [shape];
+  if (!shape.groupedShapes?.length || hasUsableCsgResultMesh(shape)) return [];
+  return groupMeshChildren(shape).filter((child) => !child.hole).flatMap(texturedParts);
+}
+
+/** Every texture one export needs, kept for that export alone, so nothing else can drop or change them. */
+export type HeldTextures = {
+  results: ReadonlyMap<WorkplaneShape, SurfaceTextureResult>;
+  /** Names of parts whose texture could not be built. Exporting them would quietly print them plain. */
+  failed: string[];
+};
+
+/** Builds the textures an export needs. A texture that failed before gets another go. */
+export async function holdSurfaceTextures(shapes: readonly WorkplaneShape[]): Promise<HeldTextures> {
+  const results = new Map<WorkplaneShape, SurfaceTextureResult>();
+  const failed: string[] = [];
+  await Promise.all(shapes.flatMap(texturedParts).map(async (part) => {
+    let result: SurfaceTextureResult | null = null;
+    try {
+      // Files leave at full smoothness, so the texture goes on the smooth body, whatever the view draws.
+      const { source, key } = withDisplayQuality("smooth", () => {
+        const body = posedSource(part);
+        return { source: body, key: keyFor(part, body) };
+      });
+      if (entries.get(key)?.status === "failed") entries.delete(key);
+      result = await buildTexture(part, source, key, true);
+    } catch {
+      // No body to put a texture on.
+    }
+    if (result) results.set(part, result);
+    else failed.push(part.name);
+  }));
+  return { results, failed: [...new Set(failed)] };
+}
+
+let held: HeldTextures | null = null;
+
+/** Runs an export with the textures held for it. */
+export function withHeldTextures<T>(textures: HeldTextures, run: () => T): T {
+  const before = held;
+  held = textures;
+  try {
+    return run();
+  } finally {
+    held = before;
+  }
 }
 
 /** The part's triangles for printing: textured when its texture is ready, plain otherwise. */
 export function printMeshForShape(shape: WorkplaneShape): MeshData {
-  const state = surfaceTextureState(shape);
-  if (state.status !== "ready") return meshForShape(shape);
-  const { positions, indices } = state.result;
+  if (!hasSurfaceTexture(shape)) {
+    if (texturedParts(shape).length === 0) return meshForShape(shape);
+    // A Tie draws each part with its own texture, so it prints that way too.
+    const vertices: Vec3[] = [];
+    const faces: [number, number, number][] = [];
+    groupMeshChildren(shape).forEach((child) => appendMeshData(vertices, faces, printMeshForShape(child)));
+    return placeGroupChildMesh({ name: sanitizeName(shape.name), vertices, faces }, shape);
+  }
+  let result = held?.results.get(shape);
+  if (!result) {
+    const state = surfaceTextureState(shape);
+    if (state.status !== "ready") {
+      if (held) throw new Error(`Could not add the texture to ${shape.name}, so nothing was exported. Try again.`);
+      return meshForShape(shape);
+    }
+    result = state.result;
+  }
+  const { positions, indices } = result;
   const [ox, oy, oz] = partOrigin(shape);
   const vertices: Vec3[] = new Array(positions.length / 3);
   for (let i = 0; i < vertices.length; i += 1) {

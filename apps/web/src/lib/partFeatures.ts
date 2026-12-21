@@ -95,7 +95,7 @@ export function edgeTreatmentPartFeature(
   const sharpAngle = recipe.sharpAngle ?? 25;
   // Picked edges stay picked even when the solid's edges were not to hand: without a frame the
   // step is kept as a record (in world space) but is not replayed.
-  const picked = !recipe.allEdges && prints.length > 0;
+  const picked = !!recipe.query || (!recipe.allEdges && prints.length > 0);
   return {
     id,
     kind: recipe.kind,
@@ -103,7 +103,7 @@ export function edgeTreatmentPartFeature(
     ...(recipe.kind === "chamfer" && recipe.chamferAngle !== undefined ? { chamferAngle: recipe.chamferAngle } : {}),
     ...(recipe.kind === "fillet" && recipe.filletProfile ? { filletProfile: recipe.filletProfile } : {}),
     edges: picked
-      ? { rule: "picked", sharpAngle, fingerprints: frame ? prints.map((print) => fingerprintToFrame(print, frame)) : prints }
+      ? { rule: "picked", sharpAngle, ...(recipe.query ? { query: recipe.query } : {}), fingerprints: frame ? prints.map((print) => fingerprintToFrame(print, frame)) : prints }
       : { rule: "allSharp", sharpAngle },
     ...(frame ? { frame } : {}),
     ...(recipe.quality ? { quality: recipe.quality } : {}),
@@ -318,6 +318,7 @@ export function edgeTreatmentsForSteps(features: readonly PartFeature[], previou
       amount: feature.amount,
       edgeCount,
       sharpAngle: feature.edges.sharpAngle,
+      ...(feature.edges.rule === "picked" && feature.edges.query ? {query:feature.edges.query} : {}),
       allEdges: feature.edges.rule === "allSharp" || undefined,
       ...(feature.kind === "chamfer" ? { chamferAngle: feature.chamferAngle ?? 45 } : {}),
       ...(feature.kind === "fillet" && feature.filletProfile === "cove" ? { filletProfile: "cove" as const } : {}),

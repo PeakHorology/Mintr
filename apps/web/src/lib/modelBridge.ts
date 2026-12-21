@@ -4,6 +4,8 @@ export const MODEL_GRANT_PREFIX = "peakcad.models.grant.";
 const READ_ACTIONS = new Set([
   "get_scene",
   "list_objects",
+  "inspect_model",
+  "preview_model_draft",
   "list_edges",
   "inspect_errors",
   "capture_image",
@@ -13,6 +15,11 @@ const READ_ACTIONS = new Set([
 const ACTION_LABELS: Record<string, string> = {
   get_scene: "Read the project",
   list_objects: "List objects",
+  preview_model_draft: "View a draft",
+  inspect_model: "Inspect editable parts",
+  draft_model: "Prepare an editable model draft",
+  apply_model_draft: "Apply an editable model draft",
+  discard_model_draft: "Discard an editable model draft",
   select_objects: "Select objects",
   delete_objects: "Delete objects",
   create_shape: "Add a shape",

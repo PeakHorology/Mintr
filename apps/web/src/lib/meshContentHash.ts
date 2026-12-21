@@ -55,6 +55,27 @@ export function textContentKey(text: string): string {
   return `s:${text.length}:${digest(state)}`;
 }
 
+const surfaceKeys = new WeakMap<object, { indices: ArrayLike<number> | undefined; signature: string; key: string }>();
+
+/**
+ * Which surface a mesh is, from every corner to the nearest micron, so rebuilding the same part
+ * with a rounding difference is still the same surface. Read once per list of corners and then
+ * remembered, so moving a scan costs nothing.
+ */
+export function meshSurfaceKey(mesh: { positions: ArrayLike<number>; indices?: ArrayLike<number> }): string {
+  if (mesh.positions.length === 0) return "0";
+  const signature = sampledArraySignature(mesh.positions);
+  const known = surfaceKeys.get(mesh.positions);
+  if (known && known.indices === mesh.indices && known.signature === signature) return known.key;
+  const state = newHashState();
+  const { positions, indices } = mesh;
+  for (let index = 0; index < positions.length; index += 1) mixWord(state, Math.round(positions[index] * 1000) | 0);
+  if (indices) for (let index = 0; index < indices.length; index += 1) mixWord(state, indices[index]);
+  const key = `${positions.length}.${indices?.length ?? 0}:${digest(state)}`;
+  surfaceKeys.set(mesh.positions, { indices, signature, key });
+  return key;
+}
+
 /** Cheap staleness check for memoized keys: length plus a spread of sampled values. */
 export function sampledArraySignature(values: ArrayLike<number>, samples = 24): string {
   if (values.length === 0) return "0";

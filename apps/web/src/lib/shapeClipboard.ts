@@ -6,6 +6,8 @@ import type { SketchPlane, WorkplaneShape } from "@/types/sketchforge";
 
 export const SHARED_CLIPBOARD_STORAGE_KEY = "sketchForge.clipboard";
 export const SYSTEM_CLIPBOARD_PREFIX = "SKETCHFORGE3D/1\n";
+/** When the newest copy was made and where it is, so an older one left in another store is never pasted. */
+const CLIPBOARD_STAMP_KEY = "sketchForge.clipboard.newest";
 const CLIPBOARD_DB_NAME = "sketchForge.clipboard";
 const CLIPBOARD_DB_VERSION = 1;
 const CLIPBOARD_STORE_NAME = "payload";
@@ -247,13 +249,13 @@ function openClipboardDb(): Promise<IDBDatabase> {
   });
 }
 
-async function writeClipboardIdb(shapes: WorkplaneShape[]): Promise<void> {
+async function writeClipboardIdb(shapes: WorkplaneShape[], copiedAt: number): Promise<void> {
   const database = await openClipboardDb();
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(CLIPBOARD_STORE_NAME, "readwrite");
     transaction.objectStore(CLIPBOARD_STORE_NAME).put({
       id: CLIPBOARD_RECORD_KEY,
-      copiedAt: Date.now(),
+      copiedAt,
       shapes,
     } satisfies ClipboardRecord);
     transaction.oncomplete = () => {
@@ -271,7 +273,7 @@ async function writeClipboardIdb(shapes: WorkplaneShape[]): Promise<void> {
   });
 }
 
-async function readClipboardIdb(): Promise<WorkplaneShape[]> {
+async function readClipboardIdb(newerThan: number): Promise<WorkplaneShape[]> {
   if (typeof window === "undefined" || !window.indexedDB) return [];
   try {
     const database = await openClipboardDb();
@@ -281,7 +283,7 @@ async function readClipboardIdb(): Promise<WorkplaneShape[]> {
       request.onerror = () => reject(request.error ?? new Error("Could not load clipboard"));
       request.onsuccess = () => {
         const record = request.result as ClipboardRecord | undefined;
-        resolve(Array.isArray(record?.shapes) ? record.shapes.map(hydrateClipboardShape) : []);
+        resolve(Array.isArray(record?.shapes) && (record.copiedAt ?? 0) >= newerThan ? record.shapes.map(hydrateClipboardShape) : []);
       };
       transaction.oncomplete = () => database.close();
       transaction.onerror = () => {
@@ -311,17 +313,54 @@ export async function readSystemClipboard(): Promise<WorkplaneShape[]> {
   }
 }
 
-export async function writeShapeClipboard(shapes: WorkplaneShape[]): Promise<void> {
-  const forStore = typeof structuredClone === "function" ? structuredClone(shapes) : shapes.map(jsonSafeShape);
+const LOCAL_COPY_LIMIT = 5_000_000;
+
+type ClipboardStamp = { at: number; idb: boolean; local: boolean };
+
+/** This window's own last copy. It needs no storage, so a full disk can't lose it. */
+let copiedHere: { at: number; shapes: WorkplaneShape[] } | null = null;
+
+function readClipboardStamp(): ClipboardStamp | null {
   try {
-    await writeClipboardIdb(forStore);
+    const stamp = JSON.parse(window.localStorage.getItem(CLIPBOARD_STAMP_KEY) ?? "null") as ClipboardStamp | null;
+    return stamp && Number.isFinite(stamp.at) ? stamp : null;
   } catch {
+    return null;
+  }
+}
+
+function writeClipboardStamp(stamp: ClipboardStamp) {
+  try {
+    window.localStorage.setItem(CLIPBOARD_STAMP_KEY, JSON.stringify(stamp));
+  } catch {
+    // Storage is blocked: this window still has its own copy.
+  }
+}
+
+export async function writeShapeClipboard(shapes: WorkplaneShape[]): Promise<void> {
+  // Two copies in the same millisecond still have an order.
+  const at = Math.max(Date.now(), (copiedHere?.at ?? 0) + 1);
+  copiedHere = { at, shapes };
+  let idb = true;
+  // Storing makes its own copy, so the parts are not copied here first.
+  const forStore = typeof structuredClone === "function" ? shapes : shapes.map(jsonSafeShape);
+  try {
+    await writeClipboardIdb(forStore, at);
+  } catch {
+    idb = false;
     // localStorage / system clipboard still carry small copies.
   }
+  // A newer copy was made while this one was being stored.
+  if (copiedHere.at !== at) return;
   const serialized = serializeClipboardShapes(shapes);
   if (typeof window !== "undefined") {
+    // Stamped first, so another window that hears of the copy already knows where to look.
+    writeClipboardStamp({ at, idb, local: false });
     try {
+      // Browsers keep about 5 MB here, so a big copy is not worth handing over.
+      if (serialized.length > LOCAL_COPY_LIMIT) throw new Error("Too big for local storage");
       window.localStorage.setItem(SHARED_CLIPBOARD_STORAGE_KEY, serialized);
+      writeClipboardStamp({ at, idb, local: true });
     } catch {
       try {
         window.localStorage.setItem(SHARED_CLIPBOARD_STORAGE_KEY, JSON.stringify({ v: 2, via: "idb" }));
@@ -331,8 +370,10 @@ export async function writeShapeClipboard(shapes: WorkplaneShape[]): Promise<voi
     }
   }
   const systemPayload = `${SYSTEM_CLIPBOARD_PREFIX}${serialized}`;
-  copyTextWithSelectionFallback(systemPayload);
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+  const modern = typeof navigator !== "undefined" && Boolean(navigator.clipboard?.writeText);
+  // The old way lays the text out on the page, which stalls the window for a big scan.
+  if (!modern || systemPayload.length <= LOCAL_COPY_LIMIT) copyTextWithSelectionFallback(systemPayload);
+  if (modern) {
     void navigator.clipboard.writeText(systemPayload).catch(() => {
       // Same-origin tabs still have IndexedDB + local-storage fallbacks.
     });
@@ -340,8 +381,15 @@ export async function writeShapeClipboard(shapes: WorkplaneShape[]): Promise<voi
 }
 
 export async function readShapeClipboard(): Promise<WorkplaneShape[]> {
-  const stored = await readClipboardIdb();
+  const stamp = typeof window === "undefined" ? null : readClipboardStamp();
+  // Nothing newer was copied in another window.
+  if (copiedHere && copiedHere.at >= (stamp?.at ?? 0) && copiedHere.shapes.length > 0) return copiedHere.shapes;
+  const stored = await readClipboardIdb(stamp?.at ?? 0);
   if (stored.length > 0) return stored;
+  if (stamp?.local) {
+    const shared = readSharedClipboard();
+    if (shared.length > 0) return shared;
+  }
   if (typeof navigator !== "undefined") {
     const system = await readSystemClipboard();
     if (system.length > 0) return system;

@@ -146,13 +146,14 @@ import {
   projectToCanvasPx,
   pushPullDragAxis,
 } from "@/components/viewport/screenProjection";
-import { hideDragShadows, markShadowsDirty, restoreDragShadows } from "@/components/viewport/shadows";
+import { hideDragShadows, markShadowsDirty, markShadowsDirtyIfChanged, restoreDragShadows } from "@/components/viewport/shadows";
 import { preciseMeshHits, surfaceHits } from "@/components/viewport/meshPick";
 import {
   disposeChildren,
   disposeObject,
   refreshSilhouetteOutlines,
   showShapeHoverOutline,
+  onSilhouetteReady,
   syncSelectionOutline,
 } from "@/components/viewport/shapeOutlines";
 import {
@@ -1554,7 +1555,11 @@ export function WorkplaneViewport({
     const onContextLost = () => {
       setGpuFailure("The graphics driver reset. Save your work, then reopen Mintr to restore the viewport.");
     };
-    const onContextRestored = () => setGpuFailure(null);
+    const onContextRestored = () => {
+      setGpuFailure(null);
+      markShadowsDirty(state);
+      state.needsRender = true;
+    };
     state.renderer.domElement.addEventListener("webglcontextlost", onContextLost);
     state.renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
     rebuildWorkplane(state, workspaceRef.current);
@@ -1592,9 +1597,12 @@ export function WorkplaneViewport({
     markShadowsDirty(state);
     onSceneReadyRef.current?.();
 
+    // The pointer turning the view, while its measurements are put away.
+    let cameraPointer: number | null = null;
     const onCameraPointerDown = (event: PointerEvent) => {
       const cameraDrag = event.button === 2 || event.button === 1 || (event.button === 0 && (event.ctrlKey || event.metaKey));
       if (!cameraDrag) return;
+      cameraPointer = event.pointerId;
       concealMeasurements();
       cancelScheduledCutPreviewOverlays();
       if (state.printLayer.children.length > 0) {
@@ -1609,8 +1617,10 @@ export function WorkplaneViewport({
         setBusyLabel("Moving view…");
       }
     };
-    const onCameraPointerUp = (event: PointerEvent) => {
-      if (event.button !== 2 && event.button !== 1 && event.button !== 0) return;
+    // However the drag ends (let go, taken over by the system, or the window left), it ends once.
+    const finishCameraDrag = () => {
+      if (cameraPointer === null) return;
+      cameraPointer = null;
       revealMeasurements();
       orbitingRef.current = false;
       busyUntilRef.current = performance.now() + 400;
@@ -1621,7 +1631,21 @@ export function WorkplaneViewport({
       }
     };
     state.renderer.domElement.addEventListener("pointerdown", onCameraPointerDown);
-    state.renderer.domElement.addEventListener("pointerup", onCameraPointerUp);
+    const onCameraPointerEnd = (event: PointerEvent) => {
+      if (event.pointerId === cameraPointer) finishCameraDrag();
+    };
+    const onCameraBlur = () => {
+      if (cameraPointer === null) return;
+      forgetOrbitPointer(state.controls, cameraPointer);
+      finishCameraDrag();
+    };
+    state.renderer.domElement.addEventListener("pointerup", onCameraPointerEnd);
+    state.renderer.domElement.addEventListener("pointercancel", onCameraPointerEnd);
+    state.renderer.domElement.addEventListener("lostpointercapture", onCameraPointerEnd);
+    window.addEventListener("blur", onCameraBlur);
+    const stopSilhouetteReady = onSilhouetteReady(() => {
+      state.needsRender = true;
+    });
 
     const animate = () => {
       state.animationId = window.requestAnimationFrame(animate);
@@ -1703,6 +1727,10 @@ export function WorkplaneViewport({
           refreshSilhouetteOutlines(state);
         }
         syncMeasurementOverlays();
+      } else if (cameraSettled && cameraOverlaysHiddenRef.current) {
+        // Held still: the measurements stay away, but there is nothing left to draw.
+        state.wasCameraMoving = false;
+        state.cameraStillFrames = 0;
       }
       const renderStart = performance.now();
       try {
@@ -1759,7 +1787,11 @@ export function WorkplaneViewport({
       resizeObserver.disconnect();
       window.removeEventListener("resize", state.resize);
       state.renderer.domElement.removeEventListener("pointerdown", onCameraPointerDown);
-      state.renderer.domElement.removeEventListener("pointerup", onCameraPointerUp);
+      state.renderer.domElement.removeEventListener("pointerup", onCameraPointerEnd);
+      state.renderer.domElement.removeEventListener("pointercancel", onCameraPointerEnd);
+      state.renderer.domElement.removeEventListener("lostpointercapture", onCameraPointerEnd);
+      window.removeEventListener("blur", onCameraBlur);
+      stopSilhouetteReady();
       state.renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       state.renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       state.disposeInteractionListeners();
@@ -5572,7 +5604,7 @@ function rebuildShapes(state: ThreeState | null, shapes: WorkplaneShape[], selec
   applyXrayClipping(state);
   // autoUpdate is off, so a fresh scene has no shadow map until this runs.
   // Without it, MeshStandardMaterials stay blank until the first drag ends.
-  markShadowsDirty(state);
+  markShadowsDirtyIfChanged(state);
   state.shapeRevision = (state.shapeRevision ?? 0) + 1;
   if (state.modifierPreviewActive && state.modifierEdgeSource) {
     rebuildModifierEdges(

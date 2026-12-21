@@ -37,20 +37,27 @@ export function rebuildSelectionHelpers(state: ThreeState | null, shapes: Workpl
     return;
   }
 
+  const footprints = new Map<string, THREE.Object3D>();
   for (const child of [...state.helperLayer.children]) {
     if (child.name === EDGE_WIPE_TRACE_NAME) continue;
+    if (child.name === "SelectedGroundFootprint" && !footprints.has(child.userData.shapeId)) {
+      footprints.set(child.userData.shapeId, child);
+      continue;
+    }
     state.helperLayer.remove(child);
     disposeObject(child);
   }
-  selectedIds.forEach((id) => {
-    const shape = shapes.find((entry) => entry.id === id && !entry.hidden);
-    if (!shape) {
-      return;
-    }
-    const shadow = createSelectedGroundFootprint(shape);
-    if (shadow) {
-      state.helperLayer.add(shadow);
-    }
+  const selected = new Set(selectedIds);
+  for (const shape of selected.size > 0 ? shapes : []) {
+    if (shape.hidden || !selected.delete(shape.id)) continue;
+    const current = footprints.get(shape.id);
+    const footprint = createSelectedGroundFootprint(shape, current);
+    if (footprint && footprint === current) footprints.delete(shape.id);
+    else if (footprint) state.helperLayer.add(footprint);
+  }
+  footprints.forEach((stale) => {
+    state.helperLayer.remove(stale);
+    disposeObject(stale);
   });
 }
 

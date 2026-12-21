@@ -5,7 +5,11 @@ import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 export type ClosedSketchPathLike = {
   closed: boolean;
   points: { x: number; z: number }[];
+  steps?: { segment: { kind?: string } }[];
 };
+
+/** Straight sides that stand for a circle. The Polygon tool draws up to 16, and those are meant to be flat. */
+export const MIN_SAMPLED_CIRCLE_SIDES = 24;
 
 /**
  * Detect an axis-aligned rectangle from a closed path (same spirit as editor helpers).
@@ -63,14 +67,14 @@ function signedPolygonArea(points: readonly { x: number; z: number }[]) {
 export function circleFromPoints(points: readonly { x: number; z: number }[]) {
   // Corner points alone say little: a rounded rectangle's eight sit close to one circle, and an
   // octagon's exactly on it. Both were swapped for a cylinder. Enough sides, filling the circle, are round.
-  if (points.length < 12) return null;
+  if (points.length < MIN_SAMPLED_CIRCLE_SIDES) return null;
   const cx = points.reduce((s, p) => s + p.x, 0) / points.length;
   const cz = points.reduce((s, p) => s + p.z, 0) / points.length;
   const radii = points.map((p) => Math.hypot(p.x - cx, p.z - cz));
   const mean = radii.reduce((s, r) => s + r, 0) / radii.length;
   if (mean < 0.05) return null;
   const maxDev = Math.max(...radii.map((r) => Math.abs(r - mean)));
-  if (maxDev > mean * 0.04 + 0.05) return null;
+  if (maxDev > Math.max(0.005, mean * 0.001)) return null;
   if (Math.abs(signedPolygonArea(points)) < Math.PI * mean * mean * 0.92) return null;
   return { radius: mean, centerX: cx, centerZ: cz };
 }
@@ -101,7 +105,8 @@ export function promoteWorkplaneSketchToPrimitive(
     };
   }
 
-  const circle = circleFromPoints(points);
+  const straight = !closedPaths[0].steps?.some((step) => step.segment.kind && step.segment.kind !== "line");
+  const circle = straight ? circleFromPoints(points) : null;
   if (circle) {
     const diameter = Math.max(shapeWidth(shape), shapeDepth(shape), circle.radius * 2);
     return {

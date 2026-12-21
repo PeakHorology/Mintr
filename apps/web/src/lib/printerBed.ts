@@ -1,4 +1,5 @@
 import type { WorkplaneShape } from "@/types/sketchforge";
+import { reshapedReach } from "@/lib/shapeReach";
 import { DEFAULT_NOZZLE_MM, normalizeNozzleMm } from "@/lib/thinWalls";
 
 export type PrinterKind = "filament" | "resin";
@@ -348,6 +349,9 @@ function rotateXyz(point: Corner, rx: number, ry: number, rz: number): Corner {
 }
 
 function shapeCorners(shape: WorkplaneShape): Corner[] {
+  // A leaning or twisted part reaches past its own width and depth.
+  const reach = reshapedReach(shape);
+  if (reach) return reach;
   const halfW = Math.max(0, shape.width) / 2;
   const halfD = Math.max(0, shape.depth) / 2;
   const halfH = Math.max(0, shape.height) / 2;
@@ -400,7 +404,8 @@ export function bedFitForShapes(shapes: WorkplaneShape[], bed: PrinterBed): BedF
   let maxZ = -Infinity;
   let counted = 0;
   for (const shape of shapes) {
-    if (shape.hidden || shape.hole) continue;
+    // Guides are never printed or cut.
+    if (shape.hidden || shape.hole || shape.construction) continue;
     counted += 1;
     for (const [x, y, z] of shapeCorners(firstPlateOfLabelSet(shape, bed))) {
       minX = Math.min(minX, x);
